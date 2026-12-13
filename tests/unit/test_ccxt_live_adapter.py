@@ -964,3 +964,21 @@ def test_unknown_observed_status_never_defaults_to_submitted(status):
         adapter._apply_order_observation(order, raw)
     assert order == before
     assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('change', [
+    {'id': 'other-order'}, {'id': True}, {'id': {}}, {'id': ''},
+    {'clientOrderId': 'other-client'}, {'symbol': 'ETH/USDT'}, {'side': 'sell'},
+])
+def test_observed_identity_mismatch_never_mutates_cached_order(change):
+    adapter, exchange = adapter_with()
+    asyncio.run(adapter.place_order(request()))
+    order = adapter.orders['tb-abc123']
+    before = replace(order)
+    raw = {'id': order.exchange_order_id, 'clientOrderId': order.client_order_id,
+           'symbol': order.symbol, 'side': order.side.value, 'status': 'open',
+           'filled': '0', 'average': None} | change
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        adapter._apply_order_observation(order, raw)
+    assert order == before
+    assert not adapter.killswitch.can_open_entries()

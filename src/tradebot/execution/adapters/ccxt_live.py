@@ -400,6 +400,19 @@ class CcxtLiveAdapter(ExchangeAdapter):
         # Parse before mutating the cached order. A malformed response must not
         # leave a terminal status cached with stale quantities and hide the retry.
         try:
+            if not isinstance(raw, dict):
+                raise ValueError("invalid order response shape")
+            identities = (("clientOrderId", order.client_order_id), ("symbol", order.symbol),
+                          ("side", order.side.value))
+            for name, expected in identities:
+                if name in raw and raw[name] is not None and raw[name] != expected:
+                    raise ValueError("order response identity mismatch")
+            if "id" in raw and raw["id"] is not None:
+                identifier = raw["id"]
+                if (isinstance(identifier, bool) or not isinstance(identifier, (str, int))
+                        or not str(identifier)
+                        or (order.exchange_order_id and str(identifier) != order.exchange_order_id)):
+                    raise ValueError("exchange order identity mismatch")
             status = _status_of(raw.get("status"))
             filled_raw = raw.get("filled")
             average_raw = raw.get("average")
