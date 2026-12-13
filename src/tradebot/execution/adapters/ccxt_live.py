@@ -126,14 +126,22 @@ class CcxtLiveAdapter(ExchangeAdapter):
     async def _load_rules(self) -> None:
         from ...data.feed import _precision_to_step
 
+        candidate_rules: dict[str, MarketRules] = {}
         for symbol in self.cfg.symbol_names():
             market = self.exchange.markets.get(symbol)
             if market is None:
                 raise ValueError(f"{symbol} is not listed on this venue")
             limits = market.get("limits") or {}
             precision = market.get("precision") or {}
-            amount_min = (limits.get("amount") or {}).get("min") or 0
-            cost_min = (limits.get("cost") or {}).get("min") or 0
+            amount_raw = (limits.get("amount") or {}).get("min")
+            cost_raw = (limits.get("cost") or {}).get("min")
+            if isinstance(amount_raw, bool) or isinstance(cost_raw, bool):
+                raise ValueError("invalid venue minimum metadata")
+            amount_min = D(str(amount_raw)) if amount_raw is not None else D("0.0001")
+            cost_min = D(str(cost_raw)) if cost_raw is not None else D("5")
+            if (not amount_min.is_finite() or amount_min <= ZERO
+                    or not cost_min.is_finite() or cost_min < ZERO):
+                raise ValueError("invalid venue minimum metadata")
             maximum_raw = (limits.get("amount") or {}).get("max")
             if isinstance(maximum_raw, bool):
                 raise ValueError("invalid venue maximum quantity")
@@ -150,16 +158,20 @@ class CcxtLiveAdapter(ExchangeAdapter):
                     raise ValueError("invalid venue fee rate")
                 return value
 
-            self.rules[symbol] = MarketRules(
+            if maximum < amount_min:
+                raise ValueError("inverted venue quantity bounds")
+            candidate_rules[symbol] = MarketRules(
                 symbol=symbol,
                 tick_size=_precision_to_step(precision.get("price"), D("0.01")),
                 lot_step=_precision_to_step(precision.get("amount"), D("0.0001")),
-                min_qty=D(repr(amount_min)) if amount_min else D("0.0001"),
-                min_notional=D(repr(cost_min)) if cost_min else D("5"),
+                min_qty=amount_min,
+                min_notional=cost_min,
                 max_qty=maximum,
                 maker_fee=fee_rate(market, "maker", self.cfg.settings.live_fees.maker),
                 taker_fee=fee_rate(market, "taker", self.cfg.settings.live_fees.taker),
             )
+        # Publish only the complete validated snapshot, never a mixed partial reload.
+        self.rules = candidate_rules
 
     async def verify_permissions(self, require_ip_whitelist: bool = True) -> dict[str, Any]:
         """Withdrawals must be off and an IP whitelist must be in place, or we refuse."""

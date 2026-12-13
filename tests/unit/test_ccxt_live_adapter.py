@@ -1092,3 +1092,32 @@ def test_invalid_maximum_or_fee_metadata_refuses_rule_reload(field, value):
         exchange.markets[SYMBOL][field] = value
     with pytest.raises(ValueError, match='invalid venue'):
         asyncio.run(adapter._load_rules())
+
+
+def test_failed_later_symbol_rule_reload_preserves_entire_previous_snapshot():
+    from copy import deepcopy
+
+    adapter, exchange = adapter_with()
+    previous = dict(adapter.rules)
+    exchange.markets = deepcopy(exchange.markets)
+    symbols = adapter.cfg.symbol_names()
+    exchange.markets[symbols[0]]['taker'] = '0.0009'
+    exchange.markets[symbols[-1]]['limits']['cost']['min'] = 'NaN'
+    with pytest.raises(ValueError, match='minimum metadata'):
+        asyncio.run(adapter._load_rules())
+    assert adapter.rules == previous
+    assert all(adapter.rules[key] is previous[key] for key in previous)
+
+
+@pytest.mark.parametrize('field,value', [('amount', True), ('amount', 0), ('amount', '-1'),
+                                        ('cost', True), ('cost', '-1'), ('cost', 'Infinity')])
+def test_invalid_minimum_metadata_refuses_without_publishing_partial_rules(field, value):
+    from copy import deepcopy
+
+    adapter, exchange = adapter_with()
+    previous = dict(adapter.rules)
+    exchange.markets = deepcopy(exchange.markets)
+    exchange.markets[SYMBOL]['limits'][field]['min'] = value
+    with pytest.raises(ValueError, match='minimum metadata'):
+        asyncio.run(adapter._load_rules())
+    assert adapter.rules == previous
