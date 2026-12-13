@@ -867,11 +867,13 @@ class Engine:
     async def _on_fill(self, fill: Fill, *, pending_id: str) -> None:
         try:
             await self._apply_pending_fill(fill, pending_id=pending_id)
-        except Exception as exc:  # noqa: BLE001 - any partial accounting requires recovery
+        except BaseException as exc:  # noqa: BLE001 - any partial accounting requires recovery
             self.killswitch.latch_local_entry_hold()
             # Pending journal/claim remains authoritative across restart. Logging
             # failure must not replace the original error or weaken the local hold.
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(BaseException):
+                self.killswitch.latch_execution_observation_fault(fill.order_id)
+            with contextlib.suppress(BaseException):
                 self._log("fill_application_failed", {"pending_id": pending_id,
                           "order_id": fill.order_id, "error_type": type(exc).__name__,
                           "recovery_required": True}, level="CRIT", actor="ledger")
@@ -1077,18 +1079,20 @@ class Engine:
             self.store.upsert_order(order)
             self.store.save_position(pos)
             self.store.acknowledge_order_submission(protection_intent)
-        except Exception as exc:  # noqa: BLE001
-            self._log(
-                "protection_failed",
-                {"symbol": pos.symbol, "strategy": pos.strategy, "error": str(exc)},
-                level="CRIT",
-                actor="execution",
-            )
-            # Placement may have reached the venue despite a bad/missing reply.
-            # Blind flatten can stack a market SELL with an unknown live stop.
-            self.killswitch.latch_execution_observation_fault(
-                request.client_order_id if "request" in locals() else "protection_intent_failed"
-            )
+        except BaseException as exc:  # includes task cancellation with unknown venue outcome
+            # Hold before fallible diagnostics. Cancellation is not proof that the
+            # venue rejected placement, and must never trigger a blind flatten.
+            self.killswitch.latch_local_entry_hold()
+            with contextlib.suppress(BaseException):
+                self.killswitch.latch_execution_observation_fault(
+                    request.client_order_id if "request" in locals() else "protection_intent_failed"
+                )
+            with contextlib.suppress(BaseException):
+                self._log(
+                    "protection_failed",
+                    {"symbol": pos.symbol, "strategy": pos.strategy, "error_type": type(exc).__name__},
+                    level="CRIT", actor="execution",
+                )
             raise
 
     async def _manage_positions(self, symbol: str) -> None:

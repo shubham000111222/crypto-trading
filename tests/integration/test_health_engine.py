@@ -895,3 +895,86 @@ async def test_fill_failure_boundary_holds_and_preserves_callback(engine, monkey
     assert engine.store.fills() == []
     event = engine.store.events(kinds=['fill_application_failed'])[0]['payload']
     assert event['error_type'] == error.__name__ and event['recovery_required']
+
+
+@pytest.mark.parametrize('diagnostic_fault', [None, 'log', 'fault-write'])
+async def test_cancelled_protective_submission_keeps_journal_and_holds_before_diagnostics(engine, monkeypatch, diagnostic_fault):
+    import asyncio
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+    engine.store.save_position(pos)
+    entered = asyncio.Event()
+
+    async def place(request):
+        assert engine.store.has_pending_submission()
+        entered.set()
+        await asyncio.Event().wait()
+
+    def fail(*args, **kwargs):
+        raise OSError('diagnostic persistence unavailable')
+
+    original = engine.adapter
+    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place, get_market_rules=original.get_market_rules)
+    try:
+        task = asyncio.create_task(engine._ensure_protection(pos))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        if diagnostic_fault == 'log':
+            monkeypatch.setattr(engine, '_log', fail)
+        elif diagnostic_fault == 'fault-write':
+            monkeypatch.setattr(engine.store, 'latch_execution_observation_fault', fail)
+        task.cancel('interrupted venue placement')
+        with pytest.raises(asyncio.CancelledError, match='interrupted venue placement'):
+            await task
+        assert engine.store.has_pending_submission()
+        assert pos.stop_order_id is None
+        assert engine.store.open_positions()[0].stop_order_id is None
+        assert not engine.killswitch.can_open_entries()
+        if diagnostic_fault != 'fault-write':
+            assert engine.store.has_execution_observation_fault()
+    finally:
+        engine.adapter = original
+
+
+@pytest.mark.parametrize('diagnostic_fault', [None, 'log', 'fault-write'])
+async def test_cancelled_fill_keeps_processing_claim_and_original_cancellation(engine, monkeypatch, diagnostic_fault):
+    import asyncio
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    fill = Fill(order_id='interrupted-entry', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+                price=Decimal('100'), qty=Decimal('1'), fee=Decimal('0'), ts=START)
+    identifier = engine.store.journal_pending_fill(fill)
+    monkeypatch.setattr(engine.om, 'plan_for', lambda oid: EntryPlan(symbol=fill.symbol, strategy=fill.strategy,
+                        stop=Decimal('90'), target=Decimal('120')))
+    entered = asyncio.Event()
+
+    async def protection(pos):
+        entered.set()
+        await asyncio.Event().wait()
+
+    def fail(*args, **kwargs):
+        raise OSError('diagnostic persistence unavailable')
+
+    monkeypatch.setattr(engine, '_ensure_protection', protection)
+    task = asyncio.create_task(engine._on_fill(fill, pending_id=identifier))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    if diagnostic_fault == 'log':
+        monkeypatch.setattr(engine, '_log', fail)
+    elif diagnostic_fault == 'fault-write':
+        monkeypatch.setattr(engine.store, 'latch_execution_observation_fault', fail)
+    task.cancel('interrupted fill application')
+    with pytest.raises(asyncio.CancelledError, match='interrupted fill application'):
+        await task
+    assert engine.store.has_pending_fill()
+    assert engine.store.kv_get('fill_processing:' + identifier) is not None
+    assert engine.store.fills() == []
+    assert not engine.killswitch.can_open_entries()
+    if diagnostic_fault != 'fault-write':
+        assert engine.store.has_execution_observation_fault()

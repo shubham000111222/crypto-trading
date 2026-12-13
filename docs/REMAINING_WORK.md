@@ -192,3 +192,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Harden SQLite transaction interrupt/commit/rollback failure handling; real subprocess before/after COMMIT recovery tested locally without partial small-transaction state.
 - [ ] Global fill/position/risk/cash atomic application, in-memory rebuild and authenticated recovery still require implementation; power-loss/actual deployment acceptance remains external.
+
+- [x] Cancelled fill/protection tasks preserve claims/intents, latch local/best-effort durable fault and propagate original cancellation despite diagnostic failures.
+- [ ] Cancellation containment does not complete atomic accounting/rebuild, safe protection reconciliation or independently authenticated replay/release.
