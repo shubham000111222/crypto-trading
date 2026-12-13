@@ -178,3 +178,7 @@ Ten fake-venue task tests cover creation after venue acceptance, cancellation af
 ## Venue order status/quantity consistency
 
 CCXT closed/FILLED requires full submitted quantity. Explicit partial requires0<filled<quantity; NEW/REJECTED requires zero. Generic open with partial quantity normalizes to PARTIALLY_FILLED, while open with full quantity refuses. Canceled/expired orders may retain partial execution, and cached terminal status changes/reopening refuse pending independent investigation. These checks precede cache mutation. They are conservative local semantics, not real-venue acceptance; terminal orders not polled cannot discover later corrections, and genuine venue reclassification may require held recovery. No corrected economic adjustment or automatic release is invented.
+
+## Scalar order-fee representability
+
+Order observation fee objects require explicit finite nonnegative cost. Positive fees require the configured quote currency; positive base/third-asset/unknown currency and nonempty fees arrays refuse with an observation hold. Decreasing observed cumulative fee also refuses. This deliberately rejects redundant singleton arrays until their equivalence can be proved, rather than inventing conversions or silently losing fee assets. Missing fee objects remain unknown, and fill callbacks still charge modeled taker fees; storing a quote scalar is not actual economic fee application. Private terminal trades preserve actual commission assets separately, but integrating those with atomic applied accounting is unfinished.

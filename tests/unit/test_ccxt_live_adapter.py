@@ -1443,3 +1443,39 @@ def test_terminal_status_change_is_held_instead_of_silently_reopening_or_reclass
     assert order.status is OrderStatus.CANCELED
     assert order.filled_qty == 0
     assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('fee', [{}, {'cost': None}, {'cost': '0.01'},
+                                  {'cost': '0.01', 'currency': 'BTC'}, {'cost': '0.01', 'currency': 'BNB'}])
+def test_unrepresentable_fee_observation_refuses_before_cached_mutation(fee):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1']['fee'] = fee
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert order.fee == 0
+    assert order.status is OrderStatus.SUBMITTED
+    assert adapter.killswitch.store.has_execution_observation_fault()
+
+
+def test_explicit_quote_fee_is_retained_but_decreasing_cumulative_fee_refuses():
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1']['fee'] = {'cost': '0.01', 'currency': 'USDT'}
+    asyncio.run(adapter.get_order(order.client_order_id))
+    assert order.fee == Decimal('0.01')
+    exchange.order_state['x1']['fee']['cost'] = '0.005'
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert order.fee == Decimal('0.01')
+    assert not adapter.killswitch.can_open_entries()
+
+
+def test_multi_fee_response_requires_private_trade_reconciliation():
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1']['fees'] = [{'cost': '0.01', 'currency': 'USDT'}]
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert order.fee == 0
+    assert adapter.killswitch.store.has_execution_observation_fault()

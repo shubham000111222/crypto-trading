@@ -605,13 +605,23 @@ class CcxtLiveAdapter(ExchangeAdapter):
             if not order.status.is_open and status is not order.status:
                 raise ValueError("terminal order status changed; independent reconciliation required")
             fee = order.fee
+            # Order/Fill expose one quote-denominated scalar. Do not silently
+            # coerce multi-asset commissions into it; private trades retain assets.
+            if raw.get("fees") not in (None, []):
+                raise ValueError("multi-fee observation requires private trade reconciliation")
             if raw.get("fee") is not None:
+                if not isinstance(raw["fee"], dict):
+                    raise ValueError("invalid fee shape")
                 fee_raw = raw["fee"].get("cost")
-                if isinstance(fee_raw, bool):
-                    raise ValueError("boolean fee")
-                fee = D(str(fee_raw if fee_raw is not None else 0))
+                if isinstance(fee_raw, bool) or not isinstance(fee_raw, (str, int, float, Decimal)):
+                    raise ValueError("missing or invalid explicit fee cost")
+                fee = D(str(fee_raw))
                 if not fee.is_finite() or fee < 0:
                     raise ValueError("invalid fee")
+                if fee > ZERO and raw["fee"].get("currency") != self.quote:
+                    raise ValueError("unrepresentable or unknown fee currency")
+                if fee < order.fee:
+                    raise ValueError("cumulative fee decreased; independent reconciliation required")
             if not average.is_finite() or average < 0 or (filled > 0 and average <= 0):
                 raise ValueError("invalid cumulative average")
             if (filled > ZERO and filled == self.seen_fills.get(order.client_order_id, ZERO)
