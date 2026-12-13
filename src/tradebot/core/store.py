@@ -965,10 +965,11 @@ class Store:
             COALESCE(SUM(CASE WHEN key GLOB 'kill_incident_pending:*' THEN 1 ELSE 0 END), 0) AS incidents,
             COALESCE(SUM(CASE WHEN key='execution_observation_fault' THEN 1 ELSE 0 END), 0) AS observation,
             COALESCE(SUM(CASE WHEN key GLOB 'submission_pending:*' THEN 1 ELSE 0 END), 0) AS submissions,
-            COALESCE(SUM(CASE WHEN key GLOB 'cancellation_pending:*' THEN 1 ELSE 0 END), 0) AS cancellations
+            COALESCE(SUM(CASE WHEN key GLOB 'cancellation_pending:*' THEN 1 ELSE 0 END), 0) AS cancellations,
+            COALESCE(SUM(CASE WHEN key GLOB 'fill_processing:*' THEN 1 ELSE 0 END), 0) AS processing
             FROM kv"""
         )[0]
-        counts = {"pending_cancellations": int(row["cancellations"]), "unresolved_submissions": int(row["submissions"]), "pending_fill_callbacks": int(row["fills"]),
+        counts = {"processing_fill_claims": int(row["processing"]), "pending_cancellations": int(row["cancellations"]), "unresolved_submissions": int(row["submissions"]), "pending_fill_callbacks": int(row["fills"]),
                   "pending_kill_incidents": int(row["incidents"]),
                   "invalid_execution_observation": bool(row["observation"])}
         return {**counts, "recovery_required": any(counts.values()),
@@ -981,7 +982,7 @@ class Store:
         return bool(self._query("SELECT 1 FROM kv WHERE key='execution_observation_fault' LIMIT 1"))
 
     def has_pending_fill(self) -> bool:
-        return bool(self._query("SELECT 1 FROM kv WHERE key GLOB 'fill_pending:*' LIMIT 1"))
+        return bool(self._query("SELECT 1 FROM kv WHERE key GLOB 'fill_pending:*' OR key GLOB 'fill_processing:*' LIMIT 1"))
 
     def claim_pending_fill(self, identifier: str, fill: Fill) -> None:
         """One-use local callback claim; never automatically replay after a crash."""
@@ -1469,7 +1470,7 @@ class Store:
                 current.get("incident_tracking_failed") or conn.execute(
                     "SELECT 1 FROM kv WHERE key GLOB 'kill_incident_pending:*' LIMIT 1"
                 ).fetchone() is not None or conn.execute(
-                    "SELECT 1 FROM kv WHERE key GLOB 'submission_pending:*' OR key GLOB 'fill_pending:*' OR key GLOB 'cancellation_pending:*' LIMIT 1"
+                    "SELECT 1 FROM kv WHERE key GLOB 'submission_pending:*' OR key GLOB 'fill_pending:*' OR key GLOB 'fill_processing:*' OR key GLOB 'cancellation_pending:*' LIMIT 1"
                 ).fetchone() is not None or conn.execute(
                     "SELECT 1 FROM kv WHERE key IN ('ramp_incident_tracking_invalid', 'execution_observation_fault')"
                 ).fetchone() is not None

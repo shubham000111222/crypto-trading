@@ -76,3 +76,18 @@ def test_inspection_distinguishes_claimed_callback_without_replay_authority(tmp_
         assert store.has_pending_fill()
     finally:
         store.close()
+
+
+def test_orphan_processing_claim_is_not_a_clean_pending_snapshot(tmp_path):
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    try:
+        store.kv_set('fill_processing:' + 'a' * 32, {'unknown': 'outcome'})
+        assert store.has_pending_fill()
+        status = store.execution_recovery_status()
+        assert status['processing_fill_claims'] == 1 and status['recovery_required']
+        with pytest.raises(FillInspectionError, match='orphan processing'):
+            inspect_pending_fills(path)
+        assert store.kv_get('fill_processing:' + 'a' * 32) == {'unknown': 'outcome'}
+    finally:
+        store.close()

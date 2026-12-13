@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1643 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1645 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -382,3 +382,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Unified fill exception boundary holds locally, retains callback/claim, audits best-effort and propagates failures; no silent ledger-error completion.
 
 - [x] Read-only pending-fill inspector reports processing claim presence without replay authority; mismatched claim fails inspection and limits include claims.
+
+- [x] Orphan processing claims block entries/resets, appear in recovery counts and cause explicit read-only inspection refusal; no automatic legacy cleanup.

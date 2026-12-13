@@ -70,3 +70,17 @@ def test_cancellation_journal_survives_restart_and_completion_is_attempt_scoped(
         assert not store.has_pending_cancellation()
     finally:
         store.close()
+
+
+def test_orphan_processing_claim_blocks_fresh_switch(tmp_path):
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    store.kv_set('fill_processing:' + 'b' * 32, 'unverified outcome')
+    store.close()
+    store = Store(path)
+    try:
+        switch = KillSwitch(store, kill_file=None, mode=Mode.PAPER)
+        assert not switch.can_open_entries()
+        assert 'pending_fill' in switch.entry_blockers()
+    finally:
+        store.close()

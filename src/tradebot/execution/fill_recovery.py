@@ -46,6 +46,12 @@ def inspect_pending_fills(path: Path) -> dict[str, Any]:
             ).fetchall()
             if len(records) > _MAX_ROWS:
                 raise FillInspectionError("pending-fill row limit exceeded")
+            orphans = conn.execute(
+                "SELECT count(*) FROM kv c LEFT JOIN kv p ON p.key='fill_pending:' || substr(c.key,17) "
+                "WHERE c.key GLOB 'fill_processing:*' AND p.key IS NULL"
+            ).fetchone()[0]
+            if orphans:
+                raise FillInspectionError("orphan processing claims require independent recovery investigation")
             pending: list[dict[str, Any]] = []
             for row in records:
                 key, raw, updated_at = row["key"], row["value"], row["updated_at"]
