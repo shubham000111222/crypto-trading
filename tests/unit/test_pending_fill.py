@@ -129,3 +129,40 @@ def test_changed_callback_cannot_consume_claim():
         store.claim_pending_fill(identifier, callback)
     finally:
         store.close()
+
+
+def test_claimed_fill_commit_requires_matching_claim_and_cleans_both_records():
+    store = Store(':memory:')
+    try:
+        callback = fill()
+        identifier = store.journal_pending_fill(callback)
+        with pytest.raises(ValueError, match='claim missing'):
+            store.add_fill(callback, pending_id=identifier, require_claim=True)
+        assert store.fills() == [] and store.has_pending_fill()
+        store.claim_pending_fill(identifier, callback)
+        store.add_fill(callback, pending_id=identifier, require_claim=True)
+        assert len(store.fills()) == 1
+        assert not store.has_pending_fill()
+        assert store.kv_get('fill_processing:' + identifier) is None
+        with pytest.raises(ValueError, match='missing or changed'):
+            store.claim_pending_fill(identifier, callback)
+        with pytest.raises(ValueError, match='missing or changed'):
+            store.add_fill(callback, pending_id=identifier, require_claim=True)
+        assert len(store.fills()) == 1
+    finally:
+        store.close()
+
+
+def test_changed_processing_claim_retains_pending_and_no_fill_is_recorded():
+    store = Store(':memory:')
+    try:
+        callback = fill()
+        identifier = store.journal_pending_fill(callback)
+        store.claim_pending_fill(identifier, callback)
+        store.kv_set('fill_processing:' + identifier, {'tampered': True})
+        with pytest.raises(ValueError, match='claim missing or changed'):
+            store.add_fill(callback, pending_id=identifier, require_claim=True)
+        assert store.has_pending_fill() and store.fills() == []
+        assert store.kv_get('fill_processing:' + identifier) == {'tampered': True}
+    finally:
+        store.close()

@@ -1011,7 +1011,9 @@ class Store:
         except (TypeError, json.JSONDecodeError) as exc:
             raise ValueError("invalid pending fill record") from exc
 
-    def add_fill(self, fill: Fill, *, pending_id: str | None = None) -> None:
+    def add_fill(self, fill: Fill, *, pending_id: str | None = None, require_claim: bool = False) -> None:
+        if type(require_claim) is not bool or (require_claim and pending_id is None):
+            raise ValueError("claimed fill requires pending callback identity")
         with self.transaction() as conn:
             if pending_id is not None:
                 if len(pending_id) != 32 or any(c not in "0123456789abcdef" for c in pending_id):
@@ -1019,6 +1021,11 @@ class Store:
                 row = conn.execute("SELECT value FROM kv WHERE key=?", (f"fill_pending:{pending_id}",)).fetchone()
                 if row is None or json.loads(row["value"]) != self._pending_fill_payload(fill):
                     raise ValueError("pending fill missing or changed")
+                if require_claim:
+                    claim = conn.execute("SELECT value FROM kv WHERE key=?",
+                                         ("fill_processing:" + pending_id,)).fetchone()
+                    if claim is None or claim["value"] != row["value"]:
+                        raise ValueError("fill processing claim missing or changed")
             conn.execute(
                 """INSERT INTO fills(ts,order_id,symbol,side,price,qty,fee,liquidity,payload)
                    VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -1040,6 +1047,8 @@ class Store:
             )
             if pending_id is not None:
                 conn.execute("DELETE FROM kv WHERE key=?", (f"fill_pending:{pending_id}",))
+                if require_claim:
+                    conn.execute("DELETE FROM kv WHERE key=?", ("fill_processing:" + pending_id,))
 
     def fills(
         self,
