@@ -642,6 +642,15 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 raise ValueError("corrected cumulative fee requires reconciliation")
             if not average.is_finite() or average < 0 or (filled > 0 and average <= 0):
                 raise ValueError("invalid cumulative average")
+            if raw.get("cost") is not None:
+                cost_raw = raw["cost"]
+                if isinstance(cost_raw, bool) or not isinstance(cost_raw, (str, int, float, Decimal)):
+                    raise ValueError("invalid cumulative quote cost")
+                cost = D(str(cost_raw))
+                if not cost.is_finite() or cost < ZERO or cost != filled * average:
+                    # The scalar fill model cannot represent both observations.
+                    # Do not pick one or invent a rounding tolerance for economics.
+                    raise ValueError("cumulative quote cost contradicts quantity and average")
             if (filled > ZERO and filled == self.seen_fills.get(order.client_order_id, ZERO)
                     and filled * average != self.seen_fill_notional.get(order.client_order_id, ZERO)):
                 raise ValueError("corrected cumulative notional requires reconciliation")

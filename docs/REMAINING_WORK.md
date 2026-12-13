@@ -218,3 +218,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Scheduled drain-time cached-terminal audits expose late observed fee/notional/status changes; durable restart/unknown-order coverage and real rate-limit acceptance remain open.
 
 - [x] Terminal audit permanent/missing-result failures latch original-guard hold before propagating; cancellation and backward-clock refusal regression tested. No automatic hold release.
+
+- [x] Explicit cumulative quote cost must be finite/nonnegative and exactly match filled quantity × average before cache/callback acceptance; unavailable cost remains unknown.

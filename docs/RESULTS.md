@@ -1016,3 +1016,7 @@ Fill draining now audits cached terminal orders oldest-first, at most10 due orde
 ## Terminal audit failure containment
 
 Permanent lookup errors (including OrderNotFound), missing tracked results and all task interruption exits now hold through the original guard before propagation. Previously permanent fetch errors could escape without latching an observation fault. Five cases verify missing/permanent/canceled/lost-result errors preserve cached terminal economics, persist a fault and throttle later attempts, plus backward-clock refusal before private I/O. Full **2048 passed, 2 skipped, 2 warnings** in120.53s; Ruff and mypy118 clean. No successful retry releases holds; cached audits remain process-local/drain-driven, not complete reconciliation.
+
+## Explicit cumulative quote-cost consistency
+
+Observation parsing now validates non-null cost type, finiteness/nonnegativity and exact equality to filled×average before cached mutation or callback. Thirteen cases cover contradictory/negative/nonfinite/boolean/structured values, zero-fill/zero-cost contradictions, matching string/Decimal/float values and unavailable cost. Full **2061 passed, 2 skipped, 2 warnings**,122.66s; Ruff/mypy118 clean. Strict equality deliberately holds rounded-but-inconsistent venue summaries rather than choosing an economic source; private trade reconciliation is still needed. Missing/null cost is not proof of authoritative quote notional.

@@ -1768,3 +1768,41 @@ def test_terminal_audit_clock_rollback_holds_before_private_request():
         asyncio.run(adapter.audit_terminal_orders())
     assert len(exchange.calls) == before
     assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('cost', ['0.11', '-1', 'NaN', 'Infinity', True, {}, []])
+def test_cumulative_cost_contradiction_refuses_before_cached_mutation(cost):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    fills = []
+    adapter.on_fill = fills.append
+    exchange.order_state['x1'].update(status='open', filled='0.001', average='100', cost=cost)
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.drain_pending())
+    assert order.filled_qty == 0
+    assert order.status is OrderStatus.SUBMITTED
+    assert fills == []
+    assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('filled,average,cost', [('0', None, '1'), ('0.001', '100', '0')])
+def test_cumulative_cost_must_match_zero_and_positive_fill_totals(filled, average, cost):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status='open', filled=filled, average=average, cost=cost)
+    with pytest.raises(PermanentExchangeError):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert order.filled_qty == 0
+    assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('cost', ['0.1', Decimal('0.100'), 0.1, None])
+def test_matching_or_unavailable_cumulative_cost_preserves_existing_fill_contract(cost):
+    adapter, exchange = adapter_with()
+    asyncio.run(adapter.place_order(request()))
+    fills = []
+    adapter.on_fill = fills.append
+    exchange.order_state['x1'].update(status='open', filled='0.001', average='100', cost=cost)
+    asyncio.run(adapter.drain_pending())
+    assert len(fills) == 1
+    assert adapter.seen_fill_notional[request().client_order_id] == Decimal('0.1')
