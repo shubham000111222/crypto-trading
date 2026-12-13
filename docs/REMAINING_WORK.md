@@ -200,3 +200,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [ ] Durable observation coverage under failed storage/process death, complete accounting atomicity and independently verified venue recovery remain open.
 
 - [x] Missing/null cumulative fill quantity refuses before cache mutation/acknowledgement; uncertainty retains observation hold and submission fence.
+
+- [x] Explicit partial/new/rejected and generic open quantity checks; FILLED completeness and terminal transition reconciliation remain open.

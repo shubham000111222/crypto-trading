@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1998 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2004 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -461,3 +461,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Adapter private submit/cancel/final-query/poll/evidence cancellation holds original guard, retains unknown outcomes and propagates interruption even when fault persistence fails.
 
 - [x] Require explicit cumulative fill quantity; absent/null observations cannot be acknowledged as zero-fill submission outcomes.
+
+- [x] Enforce explicit partial/new/rejected quantity consistency and normalize generic CCXT open partials before cache mutation.

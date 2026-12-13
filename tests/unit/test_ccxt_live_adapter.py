@@ -348,8 +348,9 @@ class TestStatusAndAccounts:
         exchange.order_state["x1"].update({"status": "closed", "filled": 0.003312, "average": 44000.0})
         fresh = asyncio.run(adapter.get_order(order.client_order_id))
         assert fresh is not None and fresh.status is OrderStatus.FILLED
-        exchange.order_state["x1"]["status"] = "rejected"
-        fresh = asyncio.run(adapter.get_order(order.client_order_id))
+        other = asyncio.run(adapter.place_order(request(client_order_id="tb-rejected")))
+        exchange.order_state["x2"]["status"] = "rejected"
+        fresh = asyncio.run(adapter.get_order(other.client_order_id))
         assert fresh is not None and fresh.status is OrderStatus.REJECTED
 
     def test_an_unknown_order_is_none(self):
@@ -1380,3 +1381,27 @@ def test_initial_response_without_explicit_fill_total_keeps_submission_unresolve
     assert adapter.killswitch.store.has_execution_observation_fault()
     assert adapter.killswitch.store.fills() == []
     assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('status,filled', [('partially_filled', '0'), ('partially_filled', '0.003312'),
+                                         ('new', '0.001'), ('rejected', '0.001'), ('open', '0.003312')])
+def test_explicit_status_quantity_contradiction_refuses_before_cached_mutation(status, filled):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    prior = (order.status, order.filled_qty, order.avg_fill_price)
+    exchange.order_state['x1'].update(status=status, filled=filled,
+                                      average='100' if Decimal(filled) > 0 else None)
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert (order.status, order.filled_qty, order.avg_fill_price) == prior
+    assert adapter.killswitch.store.has_execution_observation_fault()
+    assert not adapter.killswitch.can_open_entries()
+
+
+def test_generic_ccxt_open_with_partial_quantity_preserves_partial_economics():
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status='open', filled='0.001', average='100')
+    observed = asyncio.run(adapter.get_order(order.client_order_id))
+    assert observed.status is OrderStatus.PARTIALLY_FILLED
+    assert observed.filled_qty == Decimal('0.001')

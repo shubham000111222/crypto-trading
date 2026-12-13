@@ -593,6 +593,14 @@ class CcxtLiveAdapter(ExchangeAdapter):
             if (not filled.is_finite() or filled < max(order.filled_qty, self.seen_fills.get(order.client_order_id, ZERO))
                     or filled > order.qty):
                 raise ValueError("nonfinite, regressing or excessive quantity")
+            if (status is OrderStatus.PARTIALLY_FILLED and not ZERO < filled < order.qty
+                    or status in (OrderStatus.NEW, OrderStatus.REJECTED) and filled != ZERO
+                    or status is OrderStatus.SUBMITTED and filled == order.qty):
+                raise ValueError("order status contradicts cumulative quantity")
+            # CCXT generic open can describe a partially filled order. Preserve
+            # its economics rather than interpreting open as necessarily unfilled.
+            if status is OrderStatus.SUBMITTED and filled > ZERO:
+                status = OrderStatus.PARTIALLY_FILLED
             fee = order.fee
             if raw.get("fee") is not None:
                 fee_raw = raw["fee"].get("cost")

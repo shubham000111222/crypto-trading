@@ -980,3 +980,7 @@ Added explicit cancellation/interrupt handling for CCXT create/cancel/get_order/
 ## Explicit cumulative quantity evidence
 
 CCXT observation parsing refuses missing/null or unsupported-type filled totals instead of defaulting unavailable evidence to zero. Existing cache remains unchanged; initial malformed response retains usable venue identity plus unresolved submission fence and observation fault without invented fill callback. Four regressions cover missing/null initial and polled observations. Full **1998 passed, 2 skipped, 2 warnings**, Ruff/mypy118 clean. This does not solve status/quantity consistency, cumulative-average rounding, authoritative fee/trade application or global recovery.
+
+## Explicit status quantity constraints
+
+CCXT partial status requires0<filled<quantity; NEW/REJECTED must have zero fills; generic open with full quantity refuses and open with genuine partial quantity normalizes to PARTIALLY_FILLED. Checks precede cache mutation/fill delivery. Six regressions cover contradictions and valid generic partial. Legacy status mapping fixture now uses a separate unfilled rejected order instead of reclassifying an already filled order. Full **2004 passed, 2 skipped, 2 warnings**, Ruff/mypy118 clean. FILLED full-quantity consistency and broader terminal transition/cumulative-average/fee reconciliation remain unfinished; no global execution acceptance claimed.
