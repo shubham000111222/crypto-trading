@@ -55,7 +55,9 @@ _STATUS_MAP = {
 
 
 def _status_of(raw: str | None) -> OrderStatus:
-    return _STATUS_MAP.get(str(raw or "").lower(), OrderStatus.SUBMITTED)
+    if not isinstance(raw, str) or raw.lower() not in _STATUS_MAP:
+        raise ValueError("missing or unsupported venue order status")
+    return _STATUS_MAP[raw.lower()]
 
 
 class CcxtLiveAdapter(ExchangeAdapter):
@@ -398,6 +400,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
         # Parse before mutating the cached order. A malformed response must not
         # leave a terminal status cached with stale quantities and hide the retry.
         try:
+            status = _status_of(raw.get("status"))
             filled_raw = raw.get("filled")
             average_raw = raw.get("average")
             if isinstance(filled_raw, bool) or isinstance(average_raw, bool):
@@ -424,7 +427,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
             if self.killswitch is not None:
                 self.killswitch.latch_execution_observation_fault(order.client_order_id)
             raise PermanentExchangeError(f"invalid cumulative fill for {order.client_order_id}") from exc
-        order.status = _status_of(raw.get("status"))
+        order.status = status
         order.filled_qty = filled
         order.avg_fill_price = average
         order.fee = fee
