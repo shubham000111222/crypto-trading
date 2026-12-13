@@ -1034,3 +1034,13 @@ def test_decimal_transport_overflow_underflow_or_zero_rounded_price_is_refused(c
         asyncio.run(adapter.place_order(request(**change)))
     assert exchange.created == []
     assert not adapter.killswitch.store.has_pending_submission()
+
+
+@pytest.mark.parametrize('order_type', [OrderType.STOP_MARKET, OrderType.STOP_LIMIT])
+@pytest.mark.parametrize('stop', ['43000.001', '43000.009'])
+def test_off_grid_protective_trigger_refuses_without_implicit_rounding(order_type, stop):
+    adapter, exchange = adapter_with()
+    with pytest.raises(PermanentExchangeError, match='tick grid'):
+        asyncio.run(adapter.place_order(request(type=order_type, stop_price=Decimal(stop))))
+    assert exchange.created == []
+    assert not adapter.killswitch.store.has_pending_submission()

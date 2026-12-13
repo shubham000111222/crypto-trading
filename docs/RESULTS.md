@@ -880,3 +880,7 @@ CCXT placement validates actual Side/OrderType, finite positive Decimal quantity
 ## Finite positive CCXT float transport range
 
 Request Decimal quantity/price/stop must convert to finite positive floats before rounding/submission reservation; rounded quantity/price are checked again so zero tick-rounded limit prices cannot reach the exchange. Seven cases cover positive finite Decimal overflow/underflow and positive sub-tick BUY price rounding to zero, with no create call or pending submission. Full suite **1689 passed, 2 skipped**, Ruff/mypy/diff clean. This guards range, not lossless float precision or exchange-specific serialization/grid acceptance. Protective stop price quantization, actual min-notional and venue-side quantity constraints remain unfinished; no live acceptance claimed.
+
+## No implicit protective trigger rounding
+
+CCXT requests with stop_price must match positive finite venue tick size exactly; off-grid triggers refuse before submission reservation/network rather than silently weaken/alter stop behavior. Four cases cover STOP_MARKET/STOP_LIMIT and two off-grid values with no create call/pending submission. Full suite **1693 passed, 2 skipped**, Ruff/mypy/diff clean. Engine stop planning does not yet choose venue-valid quantized protection, so such plans may conservatively fail/hold instead of place. This is explicit refusal, not complete protective execution acceptance; stop-limit price relationship, minimum order rules, venue serialization precision and reconciliation remain open.

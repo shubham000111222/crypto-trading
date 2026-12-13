@@ -277,6 +277,10 @@ class CcxtLiveAdapter(ExchangeAdapter):
             if self.killswitch.store.strategy_paused(request.strategy, now=self.clock.now()):
                 self._refuse_order(request, "strategy is durably disabled or paused")
         rules = self.get_market_rules(request.symbol)
+        if request.stop_price is not None and (
+                not rules.tick_size.is_finite() or rules.tick_size <= ZERO
+                or request.stop_price % rules.tick_size != ZERO):
+            self._refuse_order(request, "protective trigger must match venue tick grid; no implicit rounding")
         qty = round_qty(request.qty, rules.lot_step)
         if qty <= ZERO:
             self._refuse_order(request, "order quantity rounds to zero")
