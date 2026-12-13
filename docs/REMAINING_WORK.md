@@ -168,3 +168,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Diagnose local current position/order/protective lifecycle/trigger/quantity ownership against private inventory and compare base balances/latest cash snapshot through --compare-local.
 - [ ] Complete history-driven current-cash accounting, pending-journal/global reconciliation and evidence-bound authenticated replay/release; diagnostic comparisons cannot establish these.
+
+- [x] Account/recovery-aware local comparison flags unbound/other UIDs and unresolved fill/claim/submission/cancel/incident/dust journals/observation fault without deleting them.
+- [ ] Full independent health/recovery approval must still cover process-local holds, strategy/ramp/incident policies and complete historical/crash-atomic accounting.

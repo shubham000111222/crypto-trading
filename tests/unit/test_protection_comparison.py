@@ -25,6 +25,7 @@ def state(tmp_path):
                   status=OrderStatus.SUBMITTED, exchange_order_id='42', reduce_only=True, created_at=now, updated_at=now)
     store.upsert_order(order)
     with store.transaction() as conn:
+        conn.execute('INSERT INTO recovery_account_bindings VALUES (?,?,?,?)', ('binance', 'testnet', 'test-account', '12345'))
         conn.execute('INSERT INTO equity(ts,equity,cash,positions_value,realized,unrealized,fees) VALUES (?,?,?,?,?,?,?)',
                      (now.isoformat(), '200', '100', '100', '0', '0', '0'))
     inventory = {'venue': 'binance', 'mode': 'testnet', 'account_uid': '12345',
@@ -98,7 +99,7 @@ def test_duplicate_venue_client_identity_refuses_comparison(state):
 def test_missing_database_is_not_created(tmp_path):
     path = tmp_path / 'absent.sqlite'
     with pytest.raises(ReconciliationError):
-        compare_protection({'venue': 'binance', 'mode': 'testnet', 'balances': {}, 'open_orders': []},
+        compare_protection({'venue': 'binance', 'mode': 'testnet', 'account_uid': '12345', 'balances': {}, 'open_orders': []},
                            path=path, symbols={'BTC/USDT': 'BTCUSDT'}, quote='USDT')
     assert not path.exists()
 
@@ -128,3 +129,52 @@ def test_missing_cash_is_unknown_not_zero_balance_match(state):
     result = compare(state)
     assert any(row['issue'] == 'local cash snapshot unavailable' for row in result['issues'])
     assert result['local_cash_snapshot_at'] is None
+
+
+@pytest.mark.parametrize('marker', ['fill_pending', 'fill_processing', 'submission_pending',
+                                    'cancellation_pending', 'kill_incident_pending', 'dust_recovery'])
+def test_matching_inventory_cannot_hide_unresolved_recovery_journals(state, marker):
+    store = state[0]
+    store.kv_set(marker + ':test-id', {'unresolved': True})
+    before = store.kv_get(marker + ':test-id')
+    result = compare(state)
+    assert result['recovery_marker_counts'][marker] == 1
+    assert any(row['issue'] == 'unresolved local recovery marker' and row['marker'] == marker
+               for row in result['issues'])
+    assert store.kv_get(marker + ':test-id') == before
+    assert result['safe_to_clear_hold'] is False
+
+
+def test_existing_observation_fault_is_reported_and_preserved(state):
+    state[0].latch_execution_observation_fault('unresolved-order')
+    result = compare(state)
+    assert any(row['issue'] == 'execution observation fault remains unresolved' for row in result['issues'])
+    assert state[0].has_execution_observation_fault()
+
+
+@pytest.mark.parametrize('binding', ['missing', 'other-uid', 'other-mode'])
+def test_matching_stops_do_not_substitute_for_private_uid_binding(state, binding):
+    store = state[0]
+    if binding == 'missing':
+        store._exec('DELETE FROM recovery_account_bindings')
+    elif binding == 'other-uid':
+        store._exec("UPDATE recovery_account_bindings SET account_uid='67890'")
+    else:
+        store._exec("UPDATE recovery_account_bindings SET mode='live'")
+    result = compare(state)
+    assert result['account_uid_bound'] is False
+    assert any(row['issue'] == 'private account UID not bound in local recovery registry' for row in result['issues'])
+
+
+def test_multi_account_local_registry_is_not_claimed_single_account_reconciliation(state):
+    state[0]._exec('INSERT INTO recovery_account_bindings VALUES (?,?,?,?)',
+                   ('binance', 'testnet', 'other-account', '67890'))
+    result = compare(state)
+    assert result['account_uid_bound'] is True
+    assert any(row['issue'] == 'local recovery registry includes other account UIDs' for row in result['issues'])
+
+
+def test_unknown_local_order_status_cannot_disappear_from_comparison(state):
+    state[0]._exec("UPDATE orders SET status='UNKNOWN'")
+    with pytest.raises(ReconciliationError, match='unknown local order status'):
+        compare(state)

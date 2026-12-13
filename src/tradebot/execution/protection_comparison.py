@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .market_filters import amount
-from .order_reconciliation import ReconciliationError
+from .order_reconciliation import ReconciliationError, _identifier
 
 
 def compare_protection(inventory: dict[str, Any], *, path: Path, symbols: dict[str, str], quote: str) -> dict[str, Any]:
@@ -28,6 +28,9 @@ def compare_protection(inventory: dict[str, Any], *, path: Path, symbols: dict[s
             or not isinstance(v, str) or not v for k, v in symbols.items())
             or len(set(symbols.values())) != len(symbols)):
         raise ReconciliationError('ambiguous spot symbol mapping')
+    uid = _identifier(inventory.get('account_uid'))
+    if uid == '0':
+        raise ReconciliationError('private account UID required for comparison')
     try:
         conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
@@ -45,6 +48,22 @@ def compare_protection(inventory: dict[str, Any], *, path: Path, symbols: dict[s
             orders = conn.execute("SELECT * FROM orders WHERE status IN ('NEW','SUBMITTED','PARTIALLY_FILLED') LIMIT 10001").fetchall()
             bindings = {r['key']: r['value'] for r in conn.execute("SELECT key,value FROM kv WHERE key GLOB 'exit_position:*' LIMIT 10001")}
             cash = conn.execute('SELECT cash,ts FROM equity ORDER BY id DESC LIMIT 1').fetchone()
+            identities = conn.execute(
+                'SELECT account_uid FROM recovery_account_bindings WHERE venue=? AND mode=? LIMIT 10001',
+                ('binance', inventory['mode']),
+            ).fetchall()
+            if len(identities) > 10000:
+                raise ReconciliationError('account identity registry exceeds comparison budget')
+            marker_prefixes = ('fill_pending:', 'fill_processing:', 'submission_pending:',
+                               'cancellation_pending:', 'kill_incident_pending:', 'dust_recovery:')
+            marker_counts = {
+                prefix.rstrip(':'): conn.execute('SELECT COUNT(*) FROM kv WHERE key GLOB ?', (prefix + '*',)).fetchone()[0]
+                for prefix in marker_prefixes
+            }
+            fault = conn.execute("SELECT value FROM kv WHERE key='execution_observation_fault'").fetchone()
+            statuses = conn.execute('SELECT DISTINCT status FROM orders').fetchall()
+            if any(r['status'] not in {'NEW', 'SUBMITTED', 'PARTIALLY_FILLED', 'FILLED', 'CANCELED', 'REJECTED', 'EXPIRED'} for r in statuses):
+                raise ReconciliationError('unknown local order status; history requires investigation')
             if max(len(positions), len(orders), len(bindings)) > 10000:
                 raise ReconciliationError('local comparison exceeds row budget')
         finally:
@@ -56,6 +75,16 @@ def compare_protection(inventory: dict[str, Any], *, path: Path, symbols: dict[s
     def issue(kind: str, **details: Any) -> None:
         issues.append({'issue': kind, **details})
 
+    bound_uids = {_identifier(row['account_uid']) for row in identities}
+    if uid not in bound_uids:
+        issue('private account UID not bound in local recovery registry')
+    if bound_uids - {uid}:
+        issue('local recovery registry includes other account UIDs')
+    for marker, count in marker_counts.items():
+        if count:
+            issue('unresolved local recovery marker', marker=marker, count=count)
+    if fault is not None:
+        issue('execution observation fault remains unresolved')
     if inventory.get('balances_stable') is not True or inventory.get('orders_stable') is not True:
         issue('venue inventory changed during collection')
     by_client = {}
@@ -141,5 +170,6 @@ def compare_protection(inventory: dict[str, Any], *, path: Path, symbols: dict[s
         issue('quote balance differs from last cash snapshot')
     return {'issues': issues, 'position_count': len(positions), 'matched_protection_count': matched,
             'local_cash_snapshot_at': cash['ts'] if cash else None,
+            'recovery_marker_counts': marker_counts, 'account_uid_bound': uid in bound_uids,
             'comparison_verified': False, 'account_reconciled': False, 'safe_to_clear_hold': False,
             'warning': 'Separate snapshots; matching coverage is not execution assurance, current cash proof or complete history.'}
