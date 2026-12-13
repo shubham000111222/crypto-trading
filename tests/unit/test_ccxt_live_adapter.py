@@ -934,3 +934,20 @@ def test_poll_cannot_erase_observed_but_undelivered_partial_fill():
         asyncio.run(adapter.drain_pending())
     assert order.filled_qty == Decimal('0.002')
     assert adapter.killswitch.store.has_execution_observation_fault()
+
+
+@pytest.mark.parametrize('average', ['101', '99', 'NaN', '0'])
+def test_unchanged_quantity_corrected_notional_faults_without_new_fill(average):
+    adapter, exchange = adapter_with()
+    asyncio.run(adapter.place_order(request()))
+    fills = []
+    adapter.on_fill = fills.append
+    exchange.order_state['x1'].update(status='partially_filled', filled='0.001', average='100')
+    asyncio.run(adapter.drain_pending())
+    current = adapter.orders['tb-abc123']
+    with pytest.raises(PermanentExchangeError, match='corrected or invalid cumulative notional'):
+        adapter._emit_observed_fill('tb-abc123', replace(current, avg_fill_price=Decimal(average)))
+    assert len(fills) == 1
+    assert adapter.seen_fills['tb-abc123'] == Decimal('0.001')
+    assert adapter.seen_fill_notional['tb-abc123'] == Decimal('0.1')
+    assert not adapter.killswitch.can_open_entries()

@@ -417,6 +417,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
                     raise ValueError("invalid fee")
             if not average.is_finite() or average < 0 or (filled > 0 and average <= 0):
                 raise ValueError("invalid cumulative average")
+            if (filled > ZERO and filled == self.seen_fills.get(order.client_order_id, ZERO)
+                    and filled * average != self.seen_fill_notional.get(order.client_order_id, ZERO)):
+                raise ValueError("corrected cumulative notional requires reconciliation")
         except (InvalidOperation, TypeError, ValueError, AttributeError) as exc:
             if self.killswitch is not None:
                 self.killswitch.latch_execution_observation_fault(order.client_order_id)
@@ -493,6 +496,11 @@ class CcxtLiveAdapter(ExchangeAdapter):
             invalid("nonfinite, regressing or excessive quantity")
         delta = quantity - already
         if delta == 0:
+            if quantity > ZERO:
+                average = fresh.avg_fill_price
+                if (not average.is_finite() or average <= ZERO
+                        or quantity * average != self.seen_fill_notional.get(cid, ZERO)):
+                    invalid("unchanged quantity has corrected or invalid cumulative notional")
             return
         average = fresh.avg_fill_price
         if not average.is_finite() or average <= 0:
