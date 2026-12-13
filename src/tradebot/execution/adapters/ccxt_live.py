@@ -202,6 +202,15 @@ class CcxtLiveAdapter(ExchangeAdapter):
         raise PermanentExchangeError(reason)
 
     async def place_order(self, request: OrderRequest) -> Order:
+        if request.type in (OrderType.LIMIT, OrderType.STOP_LIMIT) and request.price is None:
+            self._refuse_order(request, "limit order requires a price")
+        if (not isinstance(request.side, Side) or not isinstance(request.type, OrderType)
+                or not isinstance(request.qty, Decimal) or not request.qty.is_finite() or request.qty <= ZERO
+                or any(value is not None and (not isinstance(value, Decimal)
+                       or not value.is_finite() or value <= ZERO) for value in (request.price, request.stop_price))
+                or (request.type in (OrderType.LIMIT, OrderType.STOP_LIMIT) and request.price is None)
+                or (request.type in (OrderType.STOP_MARKET, OrderType.STOP_LIMIT) and request.stop_price is None)):
+            self._refuse_order(request, "invalid order monetary values or enum fields")
         if type(request.reduce_only) is not bool:
             self._refuse_order(request, "reduce_only must be boolean")
         if request.reduce_only and request.side is not Side.SELL:
@@ -265,6 +274,8 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 self._refuse_order(request, "strategy is durably disabled or paused")
         rules = self.get_market_rules(request.symbol)
         qty = round_qty(request.qty, rules.lot_step)
+        if qty <= ZERO:
+            self._refuse_order(request, "order quantity rounds to zero")
         price = round_price(request.price, rules.tick_size, request.side.value) if request.price else None
         params: dict[str, Any] = {
             "clientOrderId": request.client_order_id,

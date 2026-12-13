@@ -1006,3 +1006,17 @@ def test_creation_requires_usable_venue_order_id_and_retains_submission(identifi
     assert adapter.killswitch.store.has_pending_submission()
     assert not adapter.killswitch.can_open_entries()
     assert len(exchange.created) == 1
+
+
+@pytest.mark.parametrize('change', [
+    {'qty': Decimal('0')}, {'qty': Decimal('-1')}, {'qty': Decimal('NaN')}, {'qty': True},
+    {'qty': Decimal('0.00000000001')}, {'price': Decimal('0')}, {'price': Decimal('Infinity')},
+    {'price': True}, {'stop_price': Decimal('-1')}, {'price': None},
+    {'type': OrderType.STOP_MARKET, 'stop_price': None},
+])
+def test_invalid_order_values_never_reach_exchange_or_submission_fence(change):
+    adapter, exchange = adapter_with()
+    with pytest.raises(PermanentExchangeError, match='invalid order|rounds to zero|requires a price'):
+        asyncio.run(adapter.place_order(request(**change)))
+    assert exchange.created == []
+    assert not adapter.killswitch.store.has_pending_submission()
