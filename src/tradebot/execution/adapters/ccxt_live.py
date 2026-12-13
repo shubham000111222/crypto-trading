@@ -740,8 +740,15 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 # entries while retaining data and rate-limiting later inspection.
                 self._hold_interrupted_order(cid)
                 continue
-            if fresh is not None:
-                self._emit_observed_fill(cid, fresh)
+            except BaseException:
+                # Missing orders and permanent transport failures are not proof
+                # of an unchanged terminal outcome. Cancellation must hold too.
+                self._hold_interrupted_order(cid)
+                raise
+            if fresh is None:
+                self._hold_interrupted_order(cid)
+                raise PermanentExchangeError("terminal audit lost tracked order")
+            self._emit_observed_fill(cid, fresh)
 
     def _emit_observed_fill(self, cid: str, fresh: Order) -> None:
         already = self.seen_fills.get(cid, ZERO)

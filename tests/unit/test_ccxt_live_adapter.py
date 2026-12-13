@@ -1713,3 +1713,58 @@ def test_terminal_audit_transient_failure_holds_and_rate_limits_attempts(monkeyp
     assert len(attempts) == 1
     assert order.status is OrderStatus.CANCELED
     assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('failure', ['missing', 'permanent', 'canceled', 'lost-cache'])
+def test_terminal_audit_uncertainty_latches_hold_and_preserves_outcome(failure, monkeypatch):
+    from datetime import timedelta
+
+    from tradebot.core.clock import SimClock
+
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1']['status'] = 'canceled'
+    asyncio.run(adapter.get_order(order.client_order_id))
+    adapter.clock = SimClock(adapter.clock.now() + timedelta(seconds=31))
+    attempts = []
+
+    async def fail(*args):
+        attempts.append(args)
+        if failure == 'missing':
+            raise OrderNotFound('missing')
+        if failure == 'permanent':
+            raise BadSymbol('invalid symbol')
+        if failure == 'canceled':
+            raise asyncio.CancelledError()
+        return None
+
+    if failure == 'lost-cache':
+        monkeypatch.setattr(adapter, 'get_order', fail)
+    else:
+        monkeypatch.setattr(exchange, 'fetch_order', fail)
+    expected = asyncio.CancelledError if failure == 'canceled' else PermanentExchangeError
+    with pytest.raises(expected):
+        asyncio.run(adapter.audit_terminal_orders())
+    assert order.status is OrderStatus.CANCELED
+    assert order.filled_qty == 0
+    assert not adapter.killswitch.can_open_entries()
+    assert adapter.killswitch.store.count_events('execution_observation_fault') >= 1
+    asyncio.run(adapter.audit_terminal_orders())
+    assert len(attempts) == 1
+
+
+def test_terminal_audit_clock_rollback_holds_before_private_request():
+    from datetime import timedelta
+
+    from tradebot.core.clock import SimClock
+
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1']['status'] = 'canceled'
+    asyncio.run(adapter.get_order(order.client_order_id))
+    before = len(exchange.calls)
+    adapter.clock = SimClock(adapter.clock.now() - timedelta(seconds=1))
+    with pytest.raises(PermanentExchangeError, match='clock moved backwards'):
+        asyncio.run(adapter.audit_terminal_orders())
+    assert len(exchange.calls) == before
+    assert not adapter.killswitch.can_open_entries()

@@ -216,3 +216,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Market-reference await-gap admission revalidation covers local mode/risk/guard/sizing/strategy and client/rules replacement; cross-process and venue authority remain unverified.
 
 - [x] Scheduled drain-time cached-terminal audits expose late observed fee/notional/status changes; durable restart/unknown-order coverage and real rate-limit acceptance remain open.
+
+- [x] Terminal audit permanent/missing-result failures latch original-guard hold before propagating; cancellation and backward-clock refusal regression tested. No automatic hold release.

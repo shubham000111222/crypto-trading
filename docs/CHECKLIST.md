@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 2043 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2048 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -477,3 +477,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Recheck complete entry authority after awaited reference I/O; changed exchange client/market rules refuse before submission intent reservation.
 
 - [x] Bounded oldest-first cached-terminal observation rechecks during drain, with interval/attempt throttling and uncertainty holds; detect observed late corrections.
+
+- [x] Terminal audit permanent/missing-result failures latch original-guard hold before propagating; cancellation and backward-clock refusal regression tested. No automatic hold release.
