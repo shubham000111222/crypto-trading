@@ -139,3 +139,5 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 
 - [x] Retain cancellation attempt across post-cancel/pre-exit gap until replacement submission returns an order.
 - [ ] Validate returned exit-order status/identity and independently reconcile fills before treating exposure as resolved; no automatic recovery approval.
+
+- [x] Engine-owned protection intent journals pre-placement through validated local persistence; adapter venue fence remains independent. Authenticated orphan recovery remains open.

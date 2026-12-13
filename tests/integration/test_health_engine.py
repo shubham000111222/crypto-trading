@@ -630,6 +630,8 @@ async def test_protection_has_distinct_durable_bound_intent_before_placement(eng
     requests = []
 
     async def place(request):
+        assert engine.store.has_pending_submission()
+        assert not engine.killswitch.can_open_entries()
         binding = engine.store.kv_get('exit_position:' + request.client_order_id)
         assert binding['position_id'] == pos.persisted_id
         requests.append(request)
@@ -647,6 +649,7 @@ async def test_protection_has_distinct_durable_bound_intent_before_placement(eng
     try:
         with patch.object(engine.store, 'upsert_order'):
             await engine._ensure_protection(pos)
+            assert not engine.store.has_pending_submission()
             with pytest.raises(ValueError, match='existing protection'):
                 await engine._ensure_protection(pos)
         assert len(requests) == 1
@@ -790,7 +793,7 @@ async def test_cancel_journal_is_retained_until_exit_submission_returns_order(en
     assert engine.store.open_positions()[0].stop_order_id is None
 
 
-@pytest.mark.parametrize('fault', ['wrong-id', 'rejected', 'wrong-quantity', 'exception'])
+@pytest.mark.parametrize('fault', ['wrong-id', 'rejected', 'wrong-quantity', 'exception', 'save-failed'])
 async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(engine, monkeypatch, fault):
     from decimal import Decimal
     from types import SimpleNamespace
@@ -802,6 +805,7 @@ async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(e
     engine.store.save_position(pos)
 
     async def place(request):
+        assert engine.store.has_pending_submission()
         if fault == 'exception':
             raise OSError('ambiguous venue response')
         return Order(client_order_id='wrong' if fault == 'wrong-id' else request.client_order_id,
@@ -813,14 +817,22 @@ async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(e
     async def forbidden(*args, **kwargs):
         pytest.fail('ambiguous stop placement triggered blind exit')
 
+    if fault == 'save-failed':
+        def fail_save(*args):
+            raise OSError('local protection persistence failed')
+
+        monkeypatch.setattr(engine.store, 'save_position', fail_save)
+        monkeypatch.setattr(engine.store, 'upsert_order', lambda *args: None)
     original = engine.adapter
     engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place)
     monkeypatch.setattr(engine, '_exit_position', forbidden)
     try:
         with pytest.raises((ValueError, OSError)):
             await engine._ensure_protection(pos)
-        assert pos.stop_order_id is None
+        if fault != 'save-failed':
+            assert pos.stop_order_id is None
         assert engine.store.has_execution_observation_fault()
+        assert engine.store.has_pending_submission()
         assert not engine.killswitch.can_open_entries()
     finally:
         engine.adapter = original

@@ -364,3 +364,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Cancel-handoff status must be enum and agree with filled quantity; returned quantity must match lot-rounded request, not silently undersize.
 
 - [x] Validate protective acknowledgement against request; ambiguous placement faults/propagates instead of blind flatten alongside unknown stop. Independent recovery and pre-placement journal remain open.
+
+- [x] Engine protection submission intent spans adapter call through local order/position persistence; ambiguous/save-failed placement remains pending. Last full1585/2 plus subsequently passing save-failure integration case.

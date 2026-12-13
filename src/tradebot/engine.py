@@ -1017,6 +1017,14 @@ class Engine:
             # Callback may happen within placement; bind before the network call.
             assert pos.persisted_id is not None  # validated above
             self.store.bind_exit_position(request.client_order_id, pos.persisted_id, pos.symbol, pos.strategy)
+            # Separate engine stage from the adapter's venue-response fence: retain
+            # through validated acknowledgement and saved local protection state.
+            protection_intent = self.store.claim_order_submission(
+                "engine:protective-stop", request.client_order_id,
+                request_snapshot={"position_id": pos.persisted_id, "symbol": pos.symbol,
+                                  "strategy": pos.strategy, "qty": str(request.qty),
+                                  "stop_price": str(request.stop_price)},
+            )
             order = await self.adapter.place_order(request)
             if (not isinstance(order, Order) or order.client_order_id != request.client_order_id
                     or order.symbol != request.symbol or order.strategy != request.strategy
@@ -1031,6 +1039,7 @@ class Engine:
             pos.stop_order_id = order.client_order_id
             self.store.upsert_order(order)
             self.store.save_position(pos)
+            self.store.acknowledge_order_submission(protection_intent)
         except Exception as exc:  # noqa: BLE001
             self._log(
                 "protection_failed",
