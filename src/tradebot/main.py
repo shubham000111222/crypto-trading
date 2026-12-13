@@ -369,12 +369,21 @@ def cmd_venue_inventory(args: argparse.Namespace) -> int:
         adapter = CcxtLiveAdapter(cfg, MarketData(cfg.symbol_names()), clock, testnet=cfg.mode is Mode.TESTNET)
         try:
             await adapter.connect()
-            report = await collect_account_inventory(adapter.exchange, mode=cfg.mode.value, clock=clock)
+            if getattr(args, "scan_history", False):
+                from .execution.reconciliation_scan import scan_reconciliation
+
+                report = await scan_reconciliation(
+                    adapter.exchange, symbols=cfg.symbol_names(), mode=cfg.mode.value, clock=clock
+                )
+                inventory = report["closing_inventory"]
+            else:
+                report = await collect_account_inventory(adapter.exchange, mode=cfg.mode.value, clock=clock)
+                inventory = report
             if args.compare_local:
                 from .execution.protection_comparison import compare_protection
 
                 report["local_comparison"] = compare_protection(
-                    report, path=cfg.settings.db_path, quote=cfg.settings.quote_currency,
+                    inventory, path=cfg.settings.db_path, quote=cfg.settings.quote_currency,
                     symbols={symbol: adapter.exchange.markets[symbol]["id"] for symbol in cfg.symbol_names()},
                 )
             return report
@@ -1149,6 +1158,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     cashflows = sub.add_parser("retained-cashflows", help="read-only asset movements from UID-bound evidence; not complete accounting")
     cashflows.add_argument("--account-uid", required=True)
+
+    scan = sub.add_parser("reconciliation-scan", help="bounded private multi-symbol evidence scan; no replay/reset")
+    scan.add_argument("--compare-local", action="store_true", help="also diagnose local protection against closing inventory")
+    scan.set_defaults(scan_history=True)
 
     order_history = sub.add_parser("order-history", help="bounded private Binance spot order discovery (read-only)")
     order_history.add_argument("--symbol", required=True)
@@ -3118,6 +3131,7 @@ def main(argv: list[str] | None = None) -> int:
         "order-history": cmd_order_evidence,
         "retained-cashflows": cmd_retained_cashflows,
         "venue-inventory": cmd_venue_inventory,
+        "reconciliation-scan": cmd_venue_inventory,
         "pending-submissions": cmd_pending_submissions,
         "pending-fills": cmd_pending_fills,
         "status": cmd_status,

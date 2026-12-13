@@ -111,3 +111,16 @@ This read-only command uses Binance private allOrders for one configured spot sy
 Limits are10000 rows/11 requests including an empty completion page,10 seconds per endpoint request,60 seconds overall. UID is checked before/after collection. Unknown/malformed statuses, inconsistent quantities or timestamps, negative historical quote totals (Binance's unavailable-data signal), cursor regression/duplicates, oversized pages, transport failures or budget exhaustion refuse rather than return a partial successful discovery. Observed rows include created/updated timestamps, side, status and cumulative quantities.
 
 Endpoint-contract completion is not global history completeness. The exchange may not retain old orders; the caller may start after earlier activity; other symbols, transfers/conversions, live order changes and trade evidence still require coverage. No local DB state or holds are changed, orders are not canceled, and no discovered trade is applied. Single-symbol discovery does not automatically fetch/retain each terminal order's private trades. history_complete/atomic_snapshot/safe_to_apply/safe_to_clear_hold remain false.
+
+## Bounded multi-symbol evidence scan
+
+```powershell
+python -m tradebot reconciliation-scan --mode testnet
+python -m tradebot reconciliation-scan --mode testnet --compare-local
+```
+
+Uses the configured symbols (1..10 distinct explicit spot markets). Sequence: stable private inventory, private paginated order discovery for every requested symbol, private trade reconciliation for each discovered terminal order, repeated discovery for every symbol, then stable private inventory again. UID must match throughout; terminal identity/side/status/base/quote totals must agree with discovery; order history and balance/open-order inventory must remain unchanged across observed reads. Active orders remain explicit instead of being treated as settled executions. Empty terminal coverage reports movements=null, not a fabricated starting/current balance. Optional local comparison uses closing inventory and remains a separate local snapshot.
+
+Sequential requests avoid unbounded fanout. Overall budget180 seconds,1000 discovered orders,100 terminal orders and5000 trades (individual collectors have their own tighter request/page limits). Any failed symbol, mismatch or exhausted budget refuses the entire scan report; no partial evidence is committed. No database state is written, no fills replayed and no orders canceled. Available terminal-history asset movements are computed with actual commission currencies.
+
+This still reports history_complete/atomic_snapshot/account_reconciled/safe_to_apply/safe_to_clear_hold=false. Configured symbols are not proof of all account markets; exchange retention, transfers/conversions/deposits/withdrawals, authentic opening baseline, intervening changes that reverse between observations, local accounting crash atomicity and environment provenance remain unverified. The scan does not automatically retain its terminal reports in the economic registry. Successful offline orchestration tests are not actual exchange acceptance or a reset approval.

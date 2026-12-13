@@ -177,3 +177,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Discover unknown active/terminal Binance spot orders per configured symbol through bounded private allOrders pagination, including explicit resume cursor and no historical client-ID merging.
 - [ ] Prove multi-symbol/retention coverage, collect trades for required terminal orders and cover transfers/conversions; order discovery alone is not full account-history reconciliation.
+
+- [x] Orchestrate requested-symbol private discovery, terminal trades, commission-currency movements and inventory/history rereads through reconciliation-scan.
+- [ ] Establish global symbol/retention coverage and transfers/conversions/opening baseline; scan remains read-only and cannot establish crash-atomic accounting or authorize release.
