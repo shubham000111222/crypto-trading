@@ -34,8 +34,10 @@ from .core.models import (
     EquitySnapshot,
     Fill,
     KillLevel,
+    Order,
     OrderBook,
     OrderRequest,
+    OrderStatus,
     OrderType,
     Position,
     Regime,
@@ -1153,6 +1155,20 @@ class Engine:
                     self.killswitch.latch_local_entry_hold()
                 return
             if cancellation is not None:
+                if (not isinstance(order, Order) or not order.client_order_id
+                        or order.symbol != pos.symbol or order.strategy != pos.strategy
+                        or order.side is not Side.SELL or order.type is not OrderType.MARKET
+                        or order.reduce_only is not True
+                        or order.status not in (OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED, OrderStatus.FILLED)
+                        or not isinstance(order.qty, Decimal) or not order.qty.is_finite()
+                        or not ZERO < order.qty <= qty
+                        or not isinstance(order.filled_qty, Decimal) or not order.filled_qty.is_finite()
+                        or not ZERO <= order.filled_qty <= order.qty
+                        or (order.status is OrderStatus.FILLED and order.filled_qty != order.qty)):
+                    raise ValueError("invalid replacement exit order acknowledgement")
+                binding = self.store.kv_get("exit_position:" + order.client_order_id)
+                if binding != {"position_id": pos.persisted_id, "symbol": pos.symbol, "strategy": pos.strategy}:
+                    raise ValueError("replacement exit order binding mismatch")
                 self.store.complete_protective_cancellation(cancellation)
         except Exception:
             self._exiting.pop(key, None)

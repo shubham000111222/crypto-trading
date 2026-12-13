@@ -732,10 +732,9 @@ async def test_failed_cancel_fault_persistence_keeps_local_hold(engine, monkeypa
     assert engine._exiting == {}
 
 
-@pytest.mark.parametrize('outcome', ['rejected', 'exception', 'accepted'])
+@pytest.mark.parametrize('outcome', ['rejected', 'exception', 'accepted', 'bad-status', 'bad-symbol'])
 async def test_cancel_journal_is_retained_until_exit_submission_returns_order(engine, monkeypatch, outcome):
     from decimal import Decimal
-    from types import SimpleNamespace
 
     from tradebot.core.models import Position
 
@@ -754,11 +753,22 @@ async def test_cancel_journal_is_retained_until_exit_submission_returns_order(en
         assert not engine.killswitch.can_open_entries()
         if outcome == 'exception':
             raise OSError('submission interrupted')
-        return SimpleNamespace(client_order_id='accepted-exit') if outcome == 'accepted' else None
+        if outcome == 'rejected':
+            return None
+        from tradebot.core.models import Order, OrderStatus, OrderType, Side
+
+        engine.store.bind_exit_position('accepted-exit', pos.persisted_id, pos.symbol, pos.strategy)
+        return Order(client_order_id='accepted-exit', symbol='ETH/USDT' if outcome == 'bad-symbol' else pos.symbol,
+                     strategy=pos.strategy, side=Side.SELL, type=OrderType.MARKET, qty=pos.qty,
+                     price=None, reduce_only=True,
+                     status=OrderStatus.REJECTED if outcome == 'bad-status' else OrderStatus.SUBMITTED)
 
     monkeypatch.setattr(engine.adapter, 'cancel_order', cancel)
     monkeypatch.setattr(engine.om, 'submit_exit', submit)
-    if outcome == 'exception':
+    if outcome in ('bad-status', 'bad-symbol'):
+        with pytest.raises(ValueError, match='acknowledgement'):
+            await engine._exit_position(pos, 'test')
+    elif outcome == 'exception':
         with pytest.raises(OSError, match='interrupted'):
             await engine._exit_position(pos, 'test')
     else:
