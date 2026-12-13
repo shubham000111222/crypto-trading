@@ -56,3 +56,23 @@ def test_invalid_key_fails(tmp_path):
         inspect_pending_fills(path)
     assert store.has_pending_fill()
     store.close()
+
+
+def test_inspection_distinguishes_claimed_callback_without_replay_authority(tmp_path):
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    try:
+        identifier = store.journal_pending_fill(fill())
+        assert inspect_pending_fills(path)['pending'][0]['processing_claimed'] is False
+        store.claim_pending_fill(identifier, fill())
+        before = store.kv_get('fill_processing:' + identifier)
+        row = inspect_pending_fills(path)['pending'][0]
+        assert row['processing_claimed'] is True and row['safe_to_replay'] is False
+        assert store.kv_get('fill_processing:' + identifier) == before
+        assert store.has_pending_fill()
+        store.kv_set('fill_processing:' + identifier, {'different': 'payload'})
+        with pytest.raises(FillInspectionError, match='claim differs'):
+            inspect_pending_fills(path)
+        assert store.has_pending_fill()
+    finally:
+        store.close()
