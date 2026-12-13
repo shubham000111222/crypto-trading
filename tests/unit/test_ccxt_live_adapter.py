@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import UTC
 from decimal import Decimal
 from typing import Any
 
@@ -72,6 +73,14 @@ class FakeExchange:
         self.markets = {
             symbol: MARKETS.get(symbol, MARKETS[SYMBOL]) for symbol in (symbols or list(MARKETS))
         }
+        from copy import deepcopy
+
+        self.markets = deepcopy(self.markets)
+        self.id = "binance"
+        for symbol, market in self.markets.items():
+            market.update(spot=True, id=symbol.replace("/", ""), info={"filters": [
+                {"filterType": "MIN_NOTIONAL", "applyToMarket": True, "minNotional": "5", "avgPriceMins": 5}
+            ]})
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self.created: list[dict[str, Any]] = []
         self.order_state: dict[str, dict[str, Any]] = {}
@@ -84,6 +93,11 @@ class FakeExchange:
         }
         self.closed = False
         self.sandbox = False
+
+    async def public_get_avgprice(self, params):
+        from datetime import datetime
+
+        return {"price": "44000", "mins": 5, "closeTime": int(datetime.now(UTC).timestamp() * 1000)}
 
     async def load_markets(self) -> dict[str, Any]:
         self.calls.append(("load_markets", (), {}))
@@ -1205,3 +1219,33 @@ def test_cached_reduce_only_order_requires_exact_quantity_not_same_rounded_quant
     with pytest.raises(PermanentExchangeError, match='conflicting order intent'):
         asyncio.run(adapter.place_order(request(side=Side.SELL, reduce_only=True)))
     assert len(exchange.created) == 1
+
+
+@pytest.mark.parametrize('order_type', [OrderType.MARKET, OrderType.STOP_MARKET])
+def test_market_notional_refusal_has_no_order_or_submission_marker(order_type):
+    adapter, exchange = adapter_with()
+
+    async def stale_reference(params):
+        return {'price': '44000', 'mins': 5, 'closeTime': 0}
+
+    exchange.public_get_avgprice = stale_reference
+    with pytest.raises(PermanentExchangeError, match='market notional admission'):
+        asyncio.run(adapter.place_order(request(type=order_type, stop_price=Decimal('43000'))))
+    assert exchange.created == []
+    assert not adapter.killswitch.store.has_pending_submission()
+
+
+def test_dust_refusal_durably_retains_exposure_and_blocks_entries():
+    adapter, exchange = adapter_with()
+    req = request(side=Side.SELL, reduce_only=True)
+    with pytest.raises(PermanentExchangeError, match='no partial coverage'):
+        asyncio.run(adapter.place_order(req))
+    record = adapter.killswitch.store.kv_get(f'dust_recovery:{req.client_order_id}')
+    assert record['symbol'] == SYMBOL
+    plan = record['plan']
+    assert Decimal(plan['requested_qty']) == req.qty
+    assert Decimal(plan['proposed_chunk']) + Decimal(plan['retained_qty']) == req.qty
+    assert plan['safe_to_write_off'] is False
+    assert adapter.killswitch.store.has_execution_observation_fault()
+    assert not adapter.killswitch.can_open_entries()
+    assert exchange.created == []

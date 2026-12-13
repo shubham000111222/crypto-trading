@@ -39,6 +39,9 @@ from ...core.money import ZERO, D, round_price, round_qty
 from ...data.hub import MarketData
 from ...risk.killswitch import KillSwitch
 from ...risk.live_guards import RampController
+from ..dust import plan_dust
+from ..market_filters import check_market_notional
+from ..order_reconciliation import reconcile_terminal_order
 from .base import ExchangeAdapter, PermanentExchangeError, TransientExchangeError
 
 log = get_logger(__name__)
@@ -252,6 +255,15 @@ class CcxtLiveAdapter(ExchangeAdapter):
             )
         raise PermanentExchangeError(reason)
 
+    def _retain_dust(self, request: OrderRequest, rules: MarketRules) -> None:
+        if self.killswitch is not None:
+            self.killswitch.latch_execution_observation_fault(request.client_order_id)
+            self.killswitch.store.kv_set(
+                f"dust_recovery:{request.client_order_id}",
+                {"symbol": request.symbol, "strategy": request.strategy,
+                 "plan": plan_dust(request.qty, rules, request.price)},
+            )
+
     async def place_order(self, request: OrderRequest) -> Order:
         if request.type in (OrderType.LIMIT, OrderType.STOP_LIMIT) and request.price is None:
             self._refuse_order(request, "limit order requires a price")
@@ -333,6 +345,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
             self._refuse_order(request, "protective trigger must match venue tick grid; no implicit rounding")
         qty = round_qty(request.qty, rules.lot_step)
         if request.reduce_only and qty != request.qty:
+            self._retain_dust(request, rules)
             self._refuse_order(request, "reduce-only quantity must match venue lot grid; no partial coverage")
         if qty <= ZERO:
             self._refuse_order(request, "order quantity rounds to zero")
@@ -340,6 +353,8 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 for value in (rules.min_qty, rules.max_qty)) or rules.min_qty > rules.max_qty):
             self._refuse_order(request, "invalid venue quantity bounds")
         if not rules.min_qty <= qty <= rules.max_qty:
+            if request.reduce_only:
+                self._retain_dust(request, rules)
             self._refuse_order(request, "rounded order quantity outside venue bounds")
         price = round_price(request.price, rules.tick_size, request.side.value) if request.price else None
         if (not math.isfinite(float(qty)) or float(qty) <= 0
@@ -352,12 +367,26 @@ class CcxtLiveAdapter(ExchangeAdapter):
         if request.type in (OrderType.LIMIT, OrderType.STOP_LIMIT):
             assert price is not None
             if qty * price < rules.min_notional:
+                if request.reduce_only:
+                    self._retain_dust(request, rules)
                 self._refuse_order(request, "rounded limit order below venue minimum notional")
         if request.type is OrderType.STOP_LIMIT:
             assert price is not None and request.stop_price is not None
             if ((request.side is Side.SELL and price > request.stop_price)
                     or (request.side is Side.BUY and price < request.stop_price)):
                 self._refuse_order(request, "stop-limit price is on unsupported side of trigger")
+        market_reference: dict[str, str] | None = None
+        if request.type in (OrderType.MARKET, OrderType.STOP_MARKET):
+            try:
+                market_reference = await check_market_notional(
+                    self.exchange, request.symbol, qty, lambda: int(self.clock.now().timestamp() * 1000)
+                )
+            except Exception:  # noqa: BLE001 - no submission without supported reference
+                if request.reduce_only:
+                    self._retain_dust(request, rules)
+                self._refuse_order(request, "market notional admission failed: unsupported, stale or out-of-bounds reference/filter")
+        if not request.reduce_only and (self.killswitch is None or not self.killswitch.can_open_entries()):
+            self._refuse_order(request, "kill switch blocks entry after market reference query")
         params: dict[str, Any] = {
             "clientOrderId": request.client_order_id,
             "newClientOrderId": request.client_order_id,
@@ -377,7 +406,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
                     "qty": str(qty), "price": str(price) if price is not None else None,
                     "stop_price": str(request.stop_price) if request.stop_price is not None else None,
                     "reduce_only": request.reduce_only, "strategy": request.strategy,
-                    "signal_id": request.signal_id,
+                    "signal_id": request.signal_id, "market_notional_reference": market_reference,
                 },
             )
         except Exception as exc:  # noqa: BLE001 - never submit without durable intent
@@ -447,6 +476,19 @@ class CcxtLiveAdapter(ExchangeAdapter):
             self.killswitch.latch_local_entry_hold()
             raise PermanentExchangeError("could not acknowledge submission outcome") from exc
         return order
+
+    async def inspect_terminal_execution(self, symbol: str, exchange_order_id: str) -> dict[str, Any]:
+        """Fetch private economic trade evidence; never replay or release entry holds."""
+        try:
+            report = await reconcile_terminal_order(self.exchange, symbol, exchange_order_id)
+            if self.killswitch is None:
+                raise PermanentExchangeError("durable reconciliation evidence store required")
+            self.killswitch.store.log_event("terminal_execution_evidence", report, actor="live_adapter")
+            return report
+        except Exception:  # noqa: BLE001 - incomplete private evidence must not release trading
+            if self.killswitch is not None:
+                self.killswitch.latch_execution_observation_fault(exchange_order_id)
+            raise
 
     async def cancel_order(self, client_order_id: str, symbol: str | None = None) -> bool:
         order = self.orders.get(client_order_id)

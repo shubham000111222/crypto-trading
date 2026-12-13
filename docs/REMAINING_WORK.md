@@ -149,3 +149,7 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 ### Latest execution preflight scope
 
 Limit/stop-limit rounded-value minimum notional, conservative stop-limit side relationship, and exact reduce-only lot-grid quantity are implemented/tested. Remaining: venue-specific market/stop-market reference/average notional filters, explicit dust recovery, fresh/authenticated metadata and authoritative position/order/trade reconciliation. Do not treat stop trigger as executable price or refusals as proof exposure has been removed.
+
+### Market-filter and recovery implementation increment
+
+Implemented Binance spot submission-time market/stop-market notional/optional market-lot admission, conservative durable dust retention and private single-terminal-order execution evidence (order-evidence CLI). Details/PowerShell usage: [EXECUTION_RECOVERY.md](EXECUTION_RECOVERY.md). Earlier broad market-filter gap is now narrowed to unsupported venues/windows, metadata freshness and activation-time changes. Dust records are retained proposals, not completed liquidation. Global authoritative reconciliation, economic-ID recovery deduplication and crash-atomic position/risk/accounting application remain open; do not mark D–I/live readiness complete.

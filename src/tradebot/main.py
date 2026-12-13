@@ -353,6 +353,37 @@ def cmd_venue_observe(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_order_evidence(args: argparse.Namespace) -> int:
+    """Query private terminal-order trades without changing local accounting or holds."""
+    from .data.hub import MarketData
+    from .execution.adapters.ccxt_live import CcxtLiveAdapter
+    from .execution.order_reconciliation import reconcile_terminal_order
+
+    cfg = _config(args)
+    if cfg.mode not in (Mode.LIVE, Mode.TESTNET) or args.symbol not in cfg.symbol_names():
+        print("order-evidence requires live/testnet mode and a configured symbol", file=sys.stderr)
+        return 2
+
+    async def collect() -> dict[str, Any]:
+        adapter = CcxtLiveAdapter(cfg, MarketData(cfg.symbol_names()), Clock(), testnet=cfg.mode is Mode.TESTNET)
+        try:
+            await adapter.connect()
+            report = await reconcile_terminal_order(adapter.exchange, args.symbol, args.order_id)
+            report["mode"] = cfg.mode.value
+            report["observed_at"] = iso(Clock().now())
+            return report
+        finally:
+            await adapter.close()
+
+    try:
+        result = asyncio.run(collect())
+    except Exception:  # noqa: BLE001 - never expose credentials/raw private responses
+        print("terminal order evidence unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
 def cmd_pending_submissions(args: argparse.Namespace) -> int:
     """Inspect unresolved network intents without authorizing release or replay."""
     from .execution.submission_inspection import SubmissionInspectionError, inspect_pending_submissions
@@ -1056,6 +1087,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     venue_observe = sub.add_parser("venue-observe", help="read venue balances and open orders (not reset or safety evidence)")
     venue_observe.add_argument("--compare-local", action="store_true", help="diagnose differences against local DB (read-only)")
+
+    order_evidence = sub.add_parser("order-evidence", help="private Binance terminal-order/trade evidence (no replay/reset)")
+    order_evidence.add_argument("--symbol", required=True)
+    order_evidence.add_argument("--order-id", required=True)
 
     sub.add_parser("pending-submissions", help="inspect unresolved submission intents (read-only)")
     sub.add_parser("pending-fills", help="inspect pending fill callbacks (read-only; not recovery evidence)")
@@ -3012,6 +3047,7 @@ def main(argv: list[str] | None = None) -> int:
         "run": cmd_run,
         "live-check": cmd_live_check,
         "venue-observe": cmd_venue_observe,
+        "order-evidence": cmd_order_evidence,
         "pending-submissions": cmd_pending_submissions,
         "pending-fills": cmd_pending_fills,
         "status": cmd_status,

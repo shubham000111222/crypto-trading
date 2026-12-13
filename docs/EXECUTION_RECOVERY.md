@@ -1,0 +1,41 @@
+# Execution preflight and recovery scope
+
+## Market and stop-market admission
+
+The CCXT adapter currently supports **Binance spot only** for market-notional preflight. Other venues refuse market/stop-market submission rather than use a guessed price. Explicit spot metadata and raw MIN_NOTIONAL/NOTIONAL filters are required. Applicable minimum/maximum flags must be real booleans. MARKET_LOT_SIZE is enforced when supplied, separately from the ordinary amount grid.
+
+A direct Binance `avgPrice` query must match the filter's averaging window and report a positive price with closeTime no older than five seconds and not in the future relative to the bot clock. Windows of zero (last-price semantics), conflicting windows and unavailable references refuse. Endpoint calls have a ten-second timeout. Both bounds include equality. The actual rounded submitted quantity is used. The reference is saved in the durable submission snapshot. Network error text is not copied to refusal logs.
+
+**Stop-market admission is a submission-time check only.** A trigger can activate much later; filters/reference/balances can change and the venue may reject activation. This implementation neither promises future execution nor treats trigger price as executable price. Market rules still use startup metadata, not independently authenticated/fresh filter snapshots. No market liquidity, slippage or fill-price guarantee is implied.
+
+## Explicit dust retention
+
+Off-grid reduce-only requests, quantity-bound failures, limit-notional failures and failed market-notional admission retain a durable `dust_recovery:<client-id>` record and latch an execution fault. Engine protection quantity refusal uses `dust_recovery:position:<position-id>`. Records are proposals, not execution authority:
+
+- requested quantity, proposed representable chunk and retained remainder are explicit;
+- no reference means the full quantity is retained;
+- a below-minimum chunk is not proposed for submission;
+- every plan says `safe_to_execute=false` and `safe_to_write_off=false`;
+- no rounding, extra buy/top-up, write-off, cancellation, or hold release occurs automatically.
+
+These records do not prove ownership of balances or absence of other venue orders. The residual remains exposure in the ledger. Before any actual recovery SELL, reconcile all relevant private orders/trades/balances and pending local journals. Automated dust liquidation and atomic recovery application are **not implemented**.
+
+## Private terminal-order evidence
+
+PowerShell example (use a real terminal exchange order ID and configured symbol):
+
+```powershell
+python -m tradebot order-evidence --mode testnet --symbol BTC/USDT --order-id 123456
+```
+
+This read-only command uses configured credentials through CCXT private Binance spot endpoints. It does not accept credentials as arguments, modify the local DB or submit/cancel orders. It queries the terminal order, its orderId-scoped trades, then the terminal order again. It checks:
+
+- terminal status, order/client/symbol/side identity and quantity consistency;
+- unique economic trade IDs, exact cumulative base and quote totals;
+- explicit commission amount **and asset**, including third-currency fees;
+- stable before/after terminal order observations;
+- responses at the 1000-trade cap refuse instead of claiming completeness.
+
+The adapter also exposes `inspect_terminal_execution` to audit the report in the existing event store; failed inspection latches a fault. CLI output is not signed recovery authority.
+
+**This is not global authoritative reconciliation.** Reports explicitly say account_reconciled=false, safe_to_replay=false and safe_to_clear_hold=false. Missing/capped history, active orders, manual account activity, deposits/withdrawals, other positions, and atomic position/risk/fill recovery are not solved by one matching order. No economic trade is auto-applied to accounting; durable economic-ID deduplication across recovery application is still required. Private endpoint success cannot be independently authenticated in offline unit tests. Real testnet and crash/restart acceptance remain necessary before live use.

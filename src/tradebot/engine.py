@@ -1027,6 +1027,13 @@ class Engine:
                 raise ValueError("invalid protective price/quantity grid")
             if (round_qty(pos.qty, rules.lot_step) != pos.qty
                     or not rules.min_qty <= pos.qty <= rules.max_qty):
+                from .execution.dust import plan_dust
+
+                self.store.kv_set(
+                    f"dust_recovery:position:{pos.persisted_id}",
+                    {"symbol": pos.symbol, "strategy": pos.strategy,
+                     "plan": plan_dust(pos.qty, rules)},
+                )
                 raise ValueError("full protective quantity cannot be represented on venue grid")
             trigger = round_price(pos.effective_stop, rules.tick_size, "sell")
             if trigger > pos.stop:
