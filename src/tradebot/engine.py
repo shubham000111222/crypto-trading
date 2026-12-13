@@ -1018,6 +1018,16 @@ class Engine:
             assert pos.persisted_id is not None  # validated above
             self.store.bind_exit_position(request.client_order_id, pos.persisted_id, pos.symbol, pos.strategy)
             order = await self.adapter.place_order(request)
+            if (not isinstance(order, Order) or order.client_order_id != request.client_order_id
+                    or order.symbol != request.symbol or order.strategy != request.strategy
+                    or order.side is not Side.SELL or order.type is not OrderType.STOP_MARKET
+                    or order.reduce_only is not True or order.status is not OrderStatus.SUBMITTED
+                    or not isinstance(order.qty, Decimal) or not order.qty.is_finite() or order.qty != request.qty
+                    or not isinstance(order.stop_price, Decimal) or not order.stop_price.is_finite()
+                    or order.stop_price != request.stop_price
+                    or not isinstance(order.filled_qty, Decimal) or not order.filled_qty.is_finite()
+                    or order.filled_qty != ZERO):
+                raise ValueError("protective order acknowledgement unverified")
             pos.stop_order_id = order.client_order_id
             self.store.upsert_order(order)
             self.store.save_position(pos)
@@ -1028,7 +1038,12 @@ class Engine:
                 level="CRIT",
                 actor="execution",
             )
-            await self._exit_position(pos, "protection_failed")
+            # Placement may have reached the venue despite a bad/missing reply.
+            # Blind flatten can stack a market SELL with an unknown live stop.
+            self.killswitch.latch_execution_observation_fault(
+                request.client_order_id if "request" in locals() else "protection_intent_failed"
+            )
+            raise
 
     async def _manage_positions(self, symbol: str) -> None:
         price = self.market.price(symbol)

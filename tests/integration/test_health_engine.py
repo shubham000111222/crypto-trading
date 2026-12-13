@@ -633,7 +633,11 @@ async def test_protection_has_distinct_durable_bound_intent_before_placement(eng
         binding = engine.store.kv_get('exit_position:' + request.client_order_id)
         assert binding['position_id'] == pos.persisted_id
         requests.append(request)
-        return SimpleNamespace(client_order_id=request.client_order_id)
+        from tradebot.core.models import Order, OrderStatus
+
+        return Order(client_order_id=request.client_order_id, symbol=request.symbol, strategy=request.strategy,
+                     side=request.side, type=request.type, qty=request.qty, price=None,
+                     stop_price=request.stop_price, reduce_only=True, status=OrderStatus.SUBMITTED)
 
     original = engine.adapter
     engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place)
@@ -784,3 +788,39 @@ async def test_cancel_journal_is_retained_until_exit_submission_returns_order(en
         assert not engine.killswitch.can_open_entries()
         assert engine._exiting == {}
     assert engine.store.open_positions()[0].stop_order_id is None
+
+
+@pytest.mark.parametrize('fault', ['wrong-id', 'rejected', 'wrong-quantity', 'exception'])
+async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(engine, monkeypatch, fault):
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tradebot.core.models import Order, OrderStatus, Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+    engine.store.save_position(pos)
+
+    async def place(request):
+        if fault == 'exception':
+            raise OSError('ambiguous venue response')
+        return Order(client_order_id='wrong' if fault == 'wrong-id' else request.client_order_id,
+                     symbol=request.symbol, strategy=request.strategy, side=request.side, type=request.type,
+                     qty=Decimal('2') if fault == 'wrong-quantity' else request.qty,
+                     price=None, stop_price=request.stop_price, reduce_only=True,
+                     status=OrderStatus.REJECTED if fault == 'rejected' else OrderStatus.SUBMITTED)
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail('ambiguous stop placement triggered blind exit')
+
+    original = engine.adapter
+    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place)
+    monkeypatch.setattr(engine, '_exit_position', forbidden)
+    try:
+        with pytest.raises((ValueError, OSError)):
+            await engine._ensure_protection(pos)
+        assert pos.stop_order_id is None
+        assert engine.store.has_execution_observation_fault()
+        assert not engine.killswitch.can_open_entries()
+    finally:
+        engine.adapter = original
