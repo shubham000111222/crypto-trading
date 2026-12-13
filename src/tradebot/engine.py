@@ -1011,8 +1011,11 @@ class Engine:
                 if trail > pos.effective_stop:
                     # Persist before changing the in-memory position; the DB ratchet and
                     # audit event commit together and cannot lose a concurrent tightening.
+                    if pos.persisted_id is None:
+                        self.killswitch.latch_local_entry_hold()
+                        raise ValueError("cannot trail a position without persisted identity")
                     pos.trailing_stop = self.store.tighten_trailing_stop(
-                        pos.symbol, pos.strategy, trail, ts=self.clock.now()
+                        pos.symbol, pos.strategy, trail, ts=self.clock.now(), position_id=pos.persisted_id
                     )
 
             stop = pos.effective_stop

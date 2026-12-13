@@ -1096,6 +1096,7 @@ class Store:
 
     def tighten_trailing_stop(
         self, symbol: str, strategy: str, candidate: Decimal, *, ts: datetime | None = None,
+        position_id: int | None = None,
     ) -> Decimal:
         """Atomically ratchet an open long's software stop and record the change.
 
@@ -1104,6 +1105,8 @@ class Store:
         """
         if not isinstance(candidate, Decimal) or not candidate.is_finite() or candidate <= 0:
             raise ValueError("trailing stop must be a finite positive Decimal")
+        if position_id is not None and (type(position_id) is not int or position_id <= 0):
+            raise ValueError("invalid expected position identity")
         with self.transaction() as conn:
             row = conn.execute(
                 "SELECT id,payload FROM positions WHERE symbol=? AND strategy=? AND closed_at IS NULL",
@@ -1111,6 +1114,8 @@ class Store:
             ).fetchone()
             if row is None:
                 raise ValueError("cannot tighten stop without a persisted open position")
+            if position_id is not None and row["id"] != position_id:
+                raise ValueError("position identity missing or changed")
             try:
                 payload = json.loads(row["payload"])
                 base = D(payload["stop"])
@@ -1128,7 +1133,7 @@ class Store:
                 "INSERT INTO events(ts,level,kind,actor,payload) VALUES(?,?,?,?,?)",
                 (iso(ts or utcnow()), "INFO", "trailing_stop_tightened", "portfolio", json.dumps({
                     "symbol": symbol, "strategy": strategy, "previous": to_str(current),
-                    "stop": to_str(candidate),
+                    "stop": to_str(candidate), "position_id": int(row["id"]),
                 })),
             )
             return candidate
