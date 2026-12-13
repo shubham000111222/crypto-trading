@@ -122,3 +122,5 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 - [x] Continuation: atomic bounded resume-state replacement; independent archive verification and concurrent-writer protection remain open.
 
 - [x] Continuation: remove archive reader stale/shared-mutable process cache. Atomic multisymbol snapshots and authenticated provenance remain open.
+
+- [x] Identity propagation: engine fill prechecks, trailing-stop ratchets and exit submission prechecks now validate local lifecycle; late-fill/order binding and atomic crash recovery remain unfinished.

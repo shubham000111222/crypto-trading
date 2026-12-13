@@ -556,3 +556,37 @@ async def test_stale_fill_position_refuses_before_ledger_mutation(engine, monkey
         await engine._on_fill(fill, pending_id='unresolved')
     assert engine.ledger.cash == before_cash and stale.qty == Decimal('1')
     assert not engine.killswitch.can_open_entries()
+
+
+async def test_stale_exit_cannot_cancel_protection_or_submit_sell(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import Position
+
+    stale = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                     stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'),
+                     opened_at=START, persisted_id=99999, stop_order_id='protect')
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail('stale lifecycle reached venue mutation')
+
+    monkeypatch.setattr(engine.adapter, 'cancel_order', forbidden)
+    monkeypatch.setattr(engine.om, 'submit_exit', forbidden)
+    with pytest.raises(ValueError, match='identity'):
+        await engine._exit_position(stale, 'test')
+    assert stale.stop_order_id == 'protect'
+    assert engine._exiting == {}
+    assert not engine.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('fraction', ['1', True, None, 0, float('nan')])
+async def test_invalid_exit_fraction_refused_before_venue_work(engine, fraction):
+    from decimal import Decimal
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+    with pytest.raises(ValueError, match='exit fraction'):
+        await engine._exit_position(pos, 'test', fraction=fraction)
+    assert engine._exiting == {}

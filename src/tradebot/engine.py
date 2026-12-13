@@ -1058,6 +1058,14 @@ class Engine:
         fraction: Decimal = Decimal("1"),
         price: Decimal | None = None,
     ) -> None:
+        if (not isinstance(fraction, Decimal) or not fraction.is_finite()
+                or not ZERO < fraction <= Decimal("1")):
+            raise ValueError("exit fraction must be a finite Decimal in (0, 1]")
+        try:
+            self.store.require_open_position_identity(pos)
+        except Exception:  # noqa: BLE001 - do not cancel protection/sell an uncertain lifecycle
+            self.killswitch.latch_local_entry_hold()
+            raise
         key = (pos.symbol, pos.strategy)
         now = self.clock.now()
         if self._exiting.get(key, now) > now:
@@ -1088,6 +1096,7 @@ class Engine:
         self._log(
             "exit_submitted",
             {
+                "position_id": pos.persisted_id,
                 "symbol": pos.symbol,
                 "strategy": pos.strategy,
                 "qty": to_str(qty, 8),
