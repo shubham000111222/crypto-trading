@@ -369,7 +369,15 @@ def cmd_venue_inventory(args: argparse.Namespace) -> int:
         adapter = CcxtLiveAdapter(cfg, MarketData(cfg.symbol_names()), clock, testnet=cfg.mode is Mode.TESTNET)
         try:
             await adapter.connect()
-            return await collect_account_inventory(adapter.exchange, mode=cfg.mode.value, clock=clock)
+            report = await collect_account_inventory(adapter.exchange, mode=cfg.mode.value, clock=clock)
+            if args.compare_local:
+                from .execution.protection_comparison import compare_protection
+
+                report["local_comparison"] = compare_protection(
+                    report, path=cfg.settings.db_path, quote=cfg.settings.quote_currency,
+                    symbols={symbol: adapter.exchange.markets[symbol]["id"] for symbol in cfg.symbol_names()},
+                )
+            return report
         finally:
             await adapter.close()
 
@@ -1117,7 +1125,8 @@ def build_parser() -> argparse.ArgumentParser:
     venue_observe = sub.add_parser("venue-observe", help="read venue balances and open orders (not reset or safety evidence)")
     venue_observe.add_argument("--compare-local", action="store_true", help="diagnose differences against local DB (read-only)")
 
-    sub.add_parser("venue-inventory", help="private Binance spot balances/open orders (no reset authority)")
+    venue_inventory = sub.add_parser("venue-inventory", help="private Binance spot balances/open orders (no reset authority)")
+    venue_inventory.add_argument("--compare-local", action="store_true", help="diagnose local lifecycle/protection/cash differences")
 
     order_evidence = sub.add_parser("order-evidence", help="private Binance terminal-order/trade evidence (no replay/reset)")
     order_evidence.add_argument("--symbol", required=True)

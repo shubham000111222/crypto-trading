@@ -165,3 +165,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Private Binance balances/openOrders inventory preserves free/locked and protection fields, repeated-read stability and UID identity; venue-inventory CLI is read-only.
 - [ ] Bind inventory/protective orders to current local lifecycles/ownership and reconcile cash/history; repeated matching private reads are not an atomic snapshot or reset authority.
+
+- [x] Diagnose local current position/order/protective lifecycle/trigger/quantity ownership against private inventory and compare base balances/latest cash snapshot through --compare-local.
+- [ ] Complete history-driven current-cash accounting, pending-journal/global reconciliation and evidence-bound authenticated replay/release; diagnostic comparisons cannot establish these.

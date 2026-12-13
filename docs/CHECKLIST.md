@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1839 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1859 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -430,3 +430,6 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 
 - [x] Read-only private Binance spot inventory with stable UID bracketing, repeated balance/open-order comparison and full fixed-trigger order quantities; no atomic/release claim.
 - [ ] Compare inventory to durable local strategy ownership, cash and protection bindings plus complete history before authoritative reconciliation.
+
+- [x] Read-only private inventory vs local lifecycle/order/protection/asset and latest cash-snapshot diagnostics; explicit unknown/mismatch results, no release authority.
+- [ ] Crash-atomic current cash/fill/risk accounting and global history/provenance verification remain required before authoritative recovery.
