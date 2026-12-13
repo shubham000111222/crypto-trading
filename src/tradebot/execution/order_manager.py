@@ -202,11 +202,7 @@ class OrderManager:
         )
         if position_id is not None:
             # Persist before _place: paper fills may callback during placement.
-            if self.store.kv_get("exit_position:" + request.client_order_id) is not None:
-                raise ValueError("exit client identity already bound; refusing reuse")
-            self.store.kv_set("exit_position:" + request.client_order_id, {
-                "position_id": position_id, "symbol": symbol, "strategy": strategy,
-            })
+            self.store.bind_exit_position(request.client_order_id, position_id, symbol, strategy)
         return await self._place(request)
 
     # --- core placement with retries -------------------------------------

@@ -175,3 +175,46 @@ def test_pre_fill_identity_check_refuses_unbound_closed_and_replaced_lifecycles(
         assert store.open_positions()[0].qty == D('1')
     finally:
         store.close()
+
+
+def test_exit_binding_race_has_exactly_one_winner_and_no_rebinding(tmp_path):
+    path = tmp_path / 'bindings.db'
+    first, second = Store(path), Store(path)
+    try:
+        pos = position()
+        first.save_position(pos)
+
+        def claim(store):
+            try:
+                store.bind_exit_position('same-client', pos.persisted_id, pos.symbol, pos.strategy)
+                return True
+            except ValueError:
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(claim, (first, second)))
+        assert sorted(outcomes) == [False, True]
+        assert first.kv_get('exit_position:same-client')['position_id'] == pos.persisted_id
+        with pytest.raises(ValueError, match='already bound'):
+            first.bind_exit_position('same-client', pos.persisted_id, pos.symbol, pos.strategy)
+    finally:
+        first.close()
+        second.close()
+
+
+def test_binding_closed_or_wrong_position_refuses_without_record():
+    from dataclasses import replace
+
+    store = Store(':memory:')
+    try:
+        pos = position()
+        store.save_position(pos)
+        with pytest.raises(ValueError, match='missing or changed'):
+            store.bind_exit_position('wrong-symbol', pos.persisted_id, 'ETH/USDT', pos.strategy)
+        assert store.kv_get('exit_position:wrong-symbol') is None
+        close(store, replace(pos, qty=D('0')))
+        with pytest.raises(ValueError, match='missing or changed'):
+            store.bind_exit_position('closed', pos.persisted_id, pos.symbol, pos.strategy)
+        assert store.kv_get('exit_position:closed') is None
+    finally:
+        store.close()

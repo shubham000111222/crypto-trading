@@ -1029,6 +1029,28 @@ class Store:
         return {r["status"]: int(r["c"]) for r in rows}
 
     # --- positions --------------------------------------------------------
+    def bind_exit_position(self, client_id: str, position_id: int, symbol: str, strategy: str) -> None:
+        """Insert-only local exit binding and lifecycle check in one transaction."""
+        if (not isinstance(client_id, str) or not client_id or len(client_id) > 256
+                or type(position_id) is not int or position_id <= 0
+                or not isinstance(symbol, str) or not symbol
+                or not isinstance(strategy, str) or not strategy):
+            raise ValueError("invalid exit position binding")
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT id FROM positions WHERE id=? AND symbol=? AND strategy=? AND closed_at IS NULL",
+                (position_id, symbol, strategy),
+            ).fetchone()
+            if row is None:
+                raise ValueError("exit position missing or changed")
+            payload = json.dumps({"position_id": position_id, "symbol": symbol, "strategy": strategy})
+            inserted = conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
+                ("exit_position:" + client_id, payload, iso(utcnow())),
+            )
+            if inserted.rowcount != 1:
+                raise ValueError("exit client identity already bound; refusing reuse")
+
     def require_open_position_identity(self, pos: Position) -> None:
         """Check a bound local lifecycle before in-memory mutation.
 

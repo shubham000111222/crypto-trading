@@ -124,3 +124,5 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 - [x] Continuation: remove archive reader stale/shared-mutable process cache. Atomic multisymbol snapshots and authenticated provenance remain open.
 
 - [x] Identity propagation: engine fill prechecks, trailing-stop ratchets and exit submission prechecks now validate local lifecycle; late-fill/order binding and atomic crash recovery remain unfinished.
+
+- [x] Exit binding creation now transactional/insert-only with lifecycle verification; protective and legacy orders, restart-safe client sequencing and durable fill replay remain open.
