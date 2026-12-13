@@ -1612,3 +1612,38 @@ def test_callback_mutation_cannot_silently_acknowledge_different_observed_state(
     assert 'tb-abc123' not in adapter.seen_fill_fee
     assert not adapter._delivering_fills
     assert adapter.killswitch.store.has_execution_observation_fault()
+
+
+@pytest.mark.parametrize('mutation', ['mode', 'risk', 'guard', 'ramp', 'strategy-size', 'strategy-disable',
+                                     'rules', 'exchange'])
+def test_market_entry_rechecks_authority_and_transport_after_reference_await(mutation, monkeypatch):
+    adapter, exchange = adapter_with()
+    original = exchange.public_get_avgprice
+    guard = adapter.killswitch
+
+    async def reference(params):
+        response = await original(params)
+        if mutation == 'mode':
+            adapter.mode = Mode.PAPER
+        elif mutation == 'risk':
+            adapter.cfg = replace(adapter.cfg, risk=adapter.cfg.risk.model_copy(update={'risk_per_trade': Decimal('0.02')}))
+        elif mutation == 'guard':
+            adapter.killswitch = None
+        elif mutation == 'ramp':
+            guard.store.kv_set('operator_allocation_cap', {'cap': '0.05'})
+        elif mutation == 'strategy-size':
+            guard.store.reduce_strategy_size('S1_ema_trend', Decimal('0.5'), now=adapter.clock.now(), reason='test')
+        elif mutation == 'strategy-disable':
+            guard.store.disable_strategy('S1_ema_trend', 'test', faults=3, ts=adapter.clock.now())
+        elif mutation == 'rules':
+            adapter.rules[SYMBOL] = replace(adapter.rules[SYMBOL], lot_step=Decimal('0.001'))
+        else:
+            adapter.exchange = FakeExchange(symbols=load_config().symbol_names())
+        return response
+
+    monkeypatch.setattr(exchange, 'public_get_avgprice', reference)
+    with pytest.raises(PermanentExchangeError):
+        asyncio.run(adapter.place_order(request(type=OrderType.MARKET, price=None)))
+    assert exchange.created == []
+    assert adapter.exchange.created == []
+    assert not guard.store.has_pending_submission()

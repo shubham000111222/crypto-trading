@@ -196,3 +196,7 @@ A successful None return is only a local callback contract, not authenticated du
 ### Reentrancy and callback mutation
 
 Same-order recursive delivery is refused while its synchronous callback is in flight. Identity/strategy/side/type/quantity/fill/average/fee/status are captured before callback invocation and checked afterward before watermarks advance. Callback exit always clears the in-process guard. A changed observation faults/holds rather than acknowledging different state. This neither reverses earlier callback side effects nor detects all possible object mutation (e.g. mutate-and-restore); it does not serialize independent threads/processes or authenticate journal writes. Uncertain side effects still require independent economic reconciliation; exactly-once application is not claimed.
+
+## Admission after awaited reference I/O
+
+Entry authority (mode/risk envelope/original guard/kill state/ramp sizing/strategy sizing and pause) is checked before admission and again after market-reference I/O. Exchange object or market-rule replacement during that interval refuses before submission identity reservation. This does not establish atomic authorization with an external venue or other database writers, protect all mutable raw exchange metadata, or prevent post-check external changes. Reduce-only labels still do not prove venue-side quantity ownership/semantics. No global live readiness or recovery authority is inferred.

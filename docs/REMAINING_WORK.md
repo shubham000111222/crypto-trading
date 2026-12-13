@@ -212,3 +212,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Callback delivery-shape/failure containment for missing/asynchronous/nonacknowledging handlers; return shape is not durable exactly-once proof.
 
 - [x] Synchronous same-order callback reentrancy/mutation containment; durable cross-process economic application and uncertain callback recovery remain unfinished.
+
+- [x] Market-reference await-gap admission revalidation covers local mode/risk/guard/sizing/strategy and client/rules replacement; cross-process and venue authority remain unverified.

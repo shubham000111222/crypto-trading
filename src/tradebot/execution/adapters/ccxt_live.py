@@ -277,6 +277,41 @@ class CcxtLiveAdapter(ExchangeAdapter):
                  "plan": plan_dust(request.qty, rules, request.price)},
             )
 
+    def _check_entry_authority(self, request: OrderRequest) -> None:
+        """Recheck synchronous admission both before and after awaited reference I/O."""
+        if not request.reduce_only:
+            if (self.cfg.mode != self._initial_mode or self.mode != self._initial_mode
+                    or self.cfg.risk.model_dump(mode="json") != self._risk_snapshot):
+                self._refuse_order(request, "runtime mode or risk configuration changed or mismatched")
+            if self.killswitch is None:
+                self._refuse_order(request, "kill switch is not attached")
+            if self.killswitch is not self._initial_killswitch:
+                self._refuse_order(request, "kill switch changed after adapter construction")
+            if self.killswitch is not None and self.killswitch.mode != self._initial_mode:
+                self._refuse_order(request, "kill switch mode does not match adapter mode")
+            if self.killswitch is None or not self.killswitch.can_open_entries():
+                self._refuse_order(request, "kill switch blocks entry")
+            if self._initial_mode is Mode.LIVE:
+                try:
+                    size_current = RampController(self.cfg, self.killswitch.store).permits_sized_multiplier(
+                        request.sized_ramp_multiplier
+                    )
+                except (ValueError, ArithmeticError):
+                    size_current = False
+                if not size_current:
+                    self._refuse_order(request, "missing, invalid or stale live sizing multiplier")
+            try:
+                sized = request.sized_strategy_multiplier
+                sized = Decimal("1") if sized is None else sized
+                valid_size = (isinstance(sized, Decimal) and sized.is_finite() and 0 < sized <= 1
+                              and sized <= self.killswitch.store.strategy_size_multiplier(request.strategy))
+            except (ValueError, ArithmeticError):
+                valid_size = False
+            if not valid_size:
+                self._refuse_order(request, "invalid or stale strategy size multiplier")
+            if self.killswitch.store.strategy_paused(request.strategy, now=self.clock.now()):
+                self._refuse_order(request, "strategy is durably disabled or paused")
+
     async def place_order(self, request: OrderRequest) -> Order:
         if request.type in (OrderType.LIMIT, OrderType.STOP_LIMIT) and request.price is None:
             self._refuse_order(request, "limit order requires a price")
@@ -319,38 +354,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
             return existing
         # A sell's label is NOT proof that the venue enforces reduce-only or that
         # an independently verified balance/position exists.
-        if not request.reduce_only:
-            if (self.cfg.mode != self._initial_mode or self.mode != self._initial_mode
-                    or self.cfg.risk.model_dump(mode="json") != self._risk_snapshot):
-                self._refuse_order(request, "runtime mode or risk configuration changed or mismatched")
-            if self.killswitch is None:
-                self._refuse_order(request, "kill switch is not attached")
-            if self.killswitch is not self._initial_killswitch:
-                self._refuse_order(request, "kill switch changed after adapter construction")
-            if self.killswitch is not None and self.killswitch.mode != self._initial_mode:
-                self._refuse_order(request, "kill switch mode does not match adapter mode")
-            if self.killswitch is None or not self.killswitch.can_open_entries():
-                self._refuse_order(request, "kill switch blocks entry")
-            if self._initial_mode is Mode.LIVE:
-                try:
-                    size_current = RampController(self.cfg, self.killswitch.store).permits_sized_multiplier(
-                        request.sized_ramp_multiplier
-                    )
-                except (ValueError, ArithmeticError):
-                    size_current = False
-                if not size_current:
-                    self._refuse_order(request, "missing, invalid or stale live sizing multiplier")
-            try:
-                sized = request.sized_strategy_multiplier
-                sized = Decimal("1") if sized is None else sized
-                valid_size = (isinstance(sized, Decimal) and sized.is_finite() and 0 < sized <= 1
-                              and sized <= self.killswitch.store.strategy_size_multiplier(request.strategy))
-            except (ValueError, ArithmeticError):
-                valid_size = False
-            if not valid_size:
-                self._refuse_order(request, "invalid or stale strategy size multiplier")
-            if self.killswitch.store.strategy_paused(request.strategy, now=self.clock.now()):
-                self._refuse_order(request, "strategy is durably disabled or paused")
+        self._check_entry_authority(request)
         rules = self.get_market_rules(request.symbol)
         if request.stop_price is not None and (
                 not rules.tick_size.is_finite() or rules.tick_size <= ZERO
@@ -389,6 +393,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
                     or (request.side is Side.BUY and price < request.stop_price)):
                 self._refuse_order(request, "stop-limit price is on unsupported side of trigger")
         market_reference: dict[str, str] | None = None
+        reference_exchange = self.exchange
         if request.type in (OrderType.MARKET, OrderType.STOP_MARKET):
             try:
                 market_reference = await check_market_notional(
@@ -398,8 +403,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 if request.reduce_only:
                     self._retain_dust(request, rules)
                 self._refuse_order(request, "market notional admission failed: unsupported, stale or out-of-bounds reference/filter")
-        if not request.reduce_only and (self.killswitch is None or not self.killswitch.can_open_entries()):
-            self._refuse_order(request, "kill switch blocks entry after market reference query")
+        if self.exchange is not reference_exchange or self.get_market_rules(request.symbol) != rules:
+            self._refuse_order(request, "exchange client or market rules changed during admission")
+        self._check_entry_authority(request)
         params: dict[str, Any] = {
             "clientOrderId": request.client_order_id,
             "newClientOrderId": request.client_order_id,
