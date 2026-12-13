@@ -21,6 +21,7 @@ import asyncio
 import inspect
 import math
 from contextlib import suppress
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn
 
@@ -118,6 +119,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
         self.seen_fill_notional: dict[str, Decimal] = {}
         self.seen_fill_fee: dict[str, Decimal] = {}
         self._delivering_fills: set[str] = set()
+        self._terminal_audit_at: dict[str, datetime] = {}
         self.on_fill: Any = None
         self.quote = config.settings.quote_currency
         self._key_permissions: dict[str, Any] | None = None
@@ -492,6 +494,8 @@ class CcxtLiveAdapter(ExchangeAdapter):
         # Immediate and initial partial fills need the same callback as polled fills.
         # Keep the delta unseen if the callback cannot durably journal it.
         self._emit_observed_fill(request.client_order_id, order)
+        if not order.status.is_open:
+            self._terminal_audit_at[request.client_order_id] = self.clock.now()
         try:
             self.killswitch.store.acknowledge_order_submission(submission_id)
         except Exception as exc:  # noqa: BLE001
@@ -572,6 +576,8 @@ class CcxtLiveAdapter(ExchangeAdapter):
         except Exception as exc:  # noqa: BLE001
             raise self._translate(exc) from exc
         self._apply_order_observation(order, raw)
+        if not order.status.is_open:
+            self._terminal_audit_at[client_order_id] = self.clock.now()
         return order
 
     def _apply_order_observation(self, order: Order, raw: Any) -> None:
@@ -700,6 +706,42 @@ class CcxtLiveAdapter(ExchangeAdapter):
                     continue
                 fresh = observed
             self._emit_observed_fill(cid, fresh)
+        await self.audit_terminal_orders()
+
+    async def audit_terminal_orders(self) -> None:
+        """Recheck at most ten oldest cached terminal observations, no sooner than30s.
+
+        Failure attempts are rate-limited too. This cache is process-local and does
+        not discover unknown/restarted orders or authenticate venue history.
+        """
+        now = self.clock.now()
+        due = []
+        for cid, order in self.orders.items():
+            if order.status.is_open:
+                continue
+            last = self._terminal_audit_at.get(cid)
+            if last is not None and now < last:
+                self._hold_interrupted_order(cid)
+                raise PermanentExchangeError("terminal audit clock moved backwards")
+            if last is None or now - last >= timedelta(seconds=30):
+                due.append(cid)
+        due.sort(key=lambda cid: (self._terminal_audit_at.get(cid, self.orders[cid].created_at or now), cid))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2.0
+        for cid in due[:10]:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            self._terminal_audit_at[cid] = now
+            try:
+                fresh = await asyncio.wait_for(self.get_order(cid), timeout=remaining)
+            except (TransientExchangeError, TimeoutError):
+                # Old terminal observations are not fresh outcome proof. Hold
+                # entries while retaining data and rate-limiting later inspection.
+                self._hold_interrupted_order(cid)
+                continue
+            if fresh is not None:
+                self._emit_observed_fill(cid, fresh)
 
     def _emit_observed_fill(self, cid: str, fresh: Order) -> None:
         already = self.seen_fills.get(cid, ZERO)

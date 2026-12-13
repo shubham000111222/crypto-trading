@@ -200,3 +200,9 @@ Same-order recursive delivery is refused while its synchronous callback is in fl
 ## Admission after awaited reference I/O
 
 Entry authority (mode/risk envelope/original guard/kill state/ramp sizing/strategy sizing and pause) is checked before admission and again after market-reference I/O. Exchange object or market-rule replacement during that interval refuses before submission identity reservation. This does not establish atomic authorization with an external venue or other database writers, protect all mutable raw exchange metadata, or prevent post-check external changes. Reduce-only labels still do not prove venue-side quantity ownership/semantics. No global live readiness or recovery authority is inferred.
+
+## Cached-terminal late-observation audits
+
+After fill draining, the adapter rechecks up to10 oldest due cached terminal orders, at least30 seconds after the last observation/attempt. A cooperative2-second pass I/O budget limits waiting; skipped due orders remain for later passes. Corrections use the same conservative quantity/notional/fee/status checks, never fabricated fee adjustments or automatic resubmission. Transient failures retain prior data, latch a hold and rate-limit further attempts. Backward local audit time refuses. No successful later check releases the hold.
+
+This narrows earlier unpolled-terminal limitations for orders still in the current process cache only. It runs when drain_pending runs, not on an independent wall-clock scheduler; restarted/unknown orders, complete history and actual economic trade identity still require separate reconciliation. Due-list enumeration/sorting uses the existing cache and is not a hard CPU/memory bound. Async deadlines depend on transport cancellation cooperation; actual exchange request-weight/latency and acceptance are unverified. No global reconciliation or durable exactly-once application is claimed.

@@ -214,3 +214,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Synchronous same-order callback reentrancy/mutation containment; durable cross-process economic application and uncertain callback recovery remain unfinished.
 
 - [x] Market-reference await-gap admission revalidation covers local mode/risk/guard/sizing/strategy and client/rules replacement; cross-process and venue authority remain unverified.
+
+- [x] Scheduled drain-time cached-terminal audits expose late observed fee/notional/status changes; durable restart/unknown-order coverage and real rate-limit acceptance remain open.

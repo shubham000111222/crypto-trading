@@ -1647,3 +1647,69 @@ def test_market_entry_rechecks_authority_and_transport_after_reference_await(mut
     assert exchange.created == []
     assert adapter.exchange.created == []
     assert not guard.store.has_pending_submission()
+
+
+def test_late_terminal_fee_correction_is_detected_by_scheduled_audit():
+    from datetime import timedelta
+
+    from tradebot.core.clock import SimClock
+
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    fills = []
+    adapter.on_fill = fills.append
+    exchange.order_state['x1'].update(status='canceled', filled='0.001', average='100')
+    asyncio.run(adapter.drain_pending())
+    adapter.clock = SimClock(adapter.clock.now() + timedelta(seconds=31))
+    exchange.order_state['x1']['fee'] = {'cost': '0.01', 'currency': 'USDT'}
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.drain_pending())
+    assert len(fills) == 1
+    assert order.fee == 0
+    assert not adapter.killswitch.can_open_entries()
+
+
+def test_terminal_audit_obeys_batch_interval_and_oldest_first_fairness():
+    from datetime import timedelta
+
+    from tradebot.core.clock import SimClock
+
+    adapter, exchange = adapter_with()
+    for index in range(12):
+        order = asyncio.run(adapter.place_order(request(client_order_id=f'tb-terminal-{index}')))
+        exchange.order_state[order.exchange_order_id]['status'] = 'canceled'
+        asyncio.run(adapter.get_order(order.client_order_id))
+    before = len([call for call in exchange.calls if call[0] == 'fetch_order'])
+    asyncio.run(adapter.audit_terminal_orders())
+    assert len([call for call in exchange.calls if call[0] == 'fetch_order']) == before
+    adapter.clock = SimClock(adapter.clock.now() + timedelta(seconds=31))
+    asyncio.run(adapter.audit_terminal_orders())
+    assert len([call for call in exchange.calls if call[0] == 'fetch_order']) == before + 10
+    asyncio.run(adapter.audit_terminal_orders())
+    assert len([call for call in exchange.calls if call[0] == 'fetch_order']) == before + 12
+    asyncio.run(adapter.audit_terminal_orders())
+    assert len([call for call in exchange.calls if call[0] == 'fetch_order']) == before + 12
+
+
+def test_terminal_audit_transient_failure_holds_and_rate_limits_attempts(monkeypatch):
+    from datetime import timedelta
+
+    from tradebot.core.clock import SimClock
+
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1']['status'] = 'canceled'
+    asyncio.run(adapter.get_order(order.client_order_id))
+    adapter.clock = SimClock(adapter.clock.now() + timedelta(seconds=31))
+    attempts = []
+
+    async def fail(*args):
+        attempts.append(args)
+        raise NetworkError('unavailable')
+
+    monkeypatch.setattr(exchange, 'fetch_order', fail)
+    asyncio.run(adapter.audit_terminal_orders())
+    asyncio.run(adapter.audit_terminal_orders())
+    assert len(attempts) == 1
+    assert order.status is OrderStatus.CANCELED
+    assert not adapter.killswitch.can_open_entries()
