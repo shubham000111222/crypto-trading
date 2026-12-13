@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1635 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1637 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -374,3 +374,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Bounded affected-position/totals rollback on ledger fill exceptions and nonfinite derived state; original position reference preserved. Not durable crash atomicity.
 
 - [x] Verify pending callback identity/payload before ledger mutation; commit-time validation retained. Venue deduplication and transaction-wide crash safety remain open.
+
+- [x] Transactional one-use local pending callback claim before engine ledger application; concurrent/restart replay refused. Venue-trade deduplication/claim retention/recovery remain open.

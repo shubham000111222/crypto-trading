@@ -83,3 +83,49 @@ def test_pending_journal_audit_failure_rolls_back():
         store.journal_pending_fill(fill())
     assert not store.has_pending_fill()
     store.close()
+
+
+def test_callback_claim_is_one_use_across_connections_and_restart(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / 'claims.db'
+    one, two = Store(path), Store(path)
+    callback = fill()
+    identifier = one.journal_pending_fill(callback)
+
+    def attempt(store):
+        try:
+            store.claim_pending_fill(identifier, callback)
+            return True
+        except ValueError:
+            return False
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(attempt, (one, two))) == [False, True]
+        assert one.has_pending_fill()
+    finally:
+        one.close()
+        two.close()
+    restored = Store(path)
+    try:
+        with pytest.raises(ValueError, match='already claimed'):
+            restored.claim_pending_fill(identifier, callback)
+        assert not KillSwitch(restored, mode=Mode.PAPER, kill_file=None).can_open_entries()
+        assert restored.fills() == []
+    finally:
+        restored.close()
+
+
+def test_changed_callback_cannot_consume_claim():
+    from dataclasses import replace
+
+    store = Store(':memory:')
+    try:
+        callback = fill()
+        identifier = store.journal_pending_fill(callback)
+        with pytest.raises(ValueError, match='changed'):
+            store.claim_pending_fill(identifier, replace(callback, qty=Decimal('2')))
+        store.claim_pending_fill(identifier, callback)
+    finally:
+        store.close()

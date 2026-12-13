@@ -143,3 +143,5 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 - [x] Engine-owned protection intent journals pre-placement through validated local persistence; adapter venue fence remains independent. Authenticated orphan recovery remains open.
 
 - [x] In-memory fill exception rollback restores affected lifecycle/totals/close list; durable cross-ledger/database/risk fill transactions remain open.
+
+- [x] One-use local callback processing claims prevent same-journal-ID concurrent/restart replay; different callback IDs still require authoritative venue-trade deduplication.

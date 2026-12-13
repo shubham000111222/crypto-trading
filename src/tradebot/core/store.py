@@ -983,6 +983,22 @@ class Store:
     def has_pending_fill(self) -> bool:
         return bool(self._query("SELECT 1 FROM kv WHERE key GLOB 'fill_pending:*' LIMIT 1"))
 
+    def claim_pending_fill(self, identifier: str, fill: Fill) -> None:
+        """One-use local callback claim; never automatically replay after a crash."""
+        if (not isinstance(identifier, str) or len(identifier) != 32
+                or any(c not in "0123456789abcdef" for c in identifier)):
+            raise ValueError("invalid pending fill id")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT value FROM kv WHERE key=?", ("fill_pending:" + identifier,)).fetchone()
+            if row is None or json.loads(row["value"]) != self._pending_fill_payload(fill):
+                raise ValueError("pending fill missing or changed")
+            claimed = conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
+                ("fill_processing:" + identifier, row["value"], iso(utcnow())),
+            )
+            if claimed.rowcount != 1:
+                raise ValueError("pending fill already claimed; recovery required")
+
     def require_pending_fill(self, identifier: str, fill: Fill) -> None:
         """Pre-mutation callback check; final add_fill still checks transactionally."""
         if (not isinstance(identifier, str) or len(identifier) != 32

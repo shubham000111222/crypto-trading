@@ -897,7 +897,7 @@ class Engine:
                 self.killswitch.latch_local_entry_hold()
                 raise
         try:
-            self.store.require_pending_fill(pending_id, fill)
+            self.store.claim_pending_fill(pending_id, fill)
         except Exception:  # noqa: BLE001 - never mutate accounting for an unverified callback
             self.killswitch.latch_local_entry_hold()
             raise
