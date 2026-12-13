@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from decimal import localcontext
+from pathlib import Path
 from typing import Any
 
 from ..core.store import Store
@@ -136,3 +137,59 @@ def retain_scan_receipt(store: Store, scan: dict[str, Any], *, account_scope: st
                             'account_uid': frozen['account_uid'], 'safe_to_clear_hold': False}, actor='recovery')
     return {'digest': digest, 'new_receipt': existing is None, 'new_orders': new_orders,
             'safe_to_replay': False, 'safe_to_clear_hold': False, 'account_reconciled': False}
+
+
+def inspect_scan_receipt(path: Path, *, digest: str) -> dict[str, Any]:
+    """Verify one bounded read-only snapshot, without opening Store or migrating DB.
+
+    A valid hash proves local content consistency only. Independent provenance,
+    freshness, global coverage and recovery approval are deliberately not inferred.
+    """
+    import re
+    import sqlite3
+
+    if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ReconciliationError('invalid scan receipt digest')
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('BEGIN')
+            row = conn.execute('SELECT venue,mode,account_uid,length(CAST(payload AS BLOB)) AS bytes FROM recovery_scan_receipts WHERE digest=?', (digest,)).fetchone()
+            if row is None or row['bytes'] > 8 * 1024 * 1024:
+                raise ReconciliationError('receipt missing or exceeds byte budget')
+            payload = conn.execute('SELECT payload FROM recovery_scan_receipts WHERE digest=?', (digest,)).fetchone()['payload']
+            if not isinstance(payload, str) or hashlib.sha256(payload.encode('utf-8')).hexdigest() != digest:
+                raise ReconciliationError('scan receipt content hash mismatch')
+            scan = json.loads(payload)
+            _validate(scan)
+            if (row['venue'], row['mode'], row['account_uid']) != ('binance', scan['mode'], scan['account_uid']):
+                raise ReconciliationError('scan receipt index identity mismatch')
+            if payload != json.dumps(scan, sort_keys=True, separators=(',', ':'), allow_nan=False):
+                raise ReconciliationError('scan receipt is not canonical JSON')
+            binding = conn.execute('SELECT 1 FROM recovery_account_bindings WHERE venue=? AND mode=? AND account_uid=? LIMIT 1',
+                                   ('binance', scan['mode'], scan['account_uid'])).fetchone()
+            if binding is None:
+                raise ReconciliationError('receipt private account binding missing')
+            for report in scan['terminal_executions']:
+                order, trades = _canonical(report)
+                scope = ('binance', scan['mode'], 'uid:' + scan['account_uid'], order['symbol'])
+                expected = json.dumps({'order': order, 'trades': trades}, sort_keys=True, separators=(',', ':'))
+                stored = conn.execute('SELECT payload FROM recovery_order_evidence WHERE venue=? AND mode=? AND account_scope=? AND symbol=? AND order_id=? AND length(CAST(payload AS BLOB))<=?', (*scope, order['order_id'], 8 * 1024 * 1024)).fetchone()
+                if stored is None or stored['payload'] != expected:
+                    raise ReconciliationError('receipt terminal order evidence missing or conflicting')
+                for trade in trades:
+                    indexed = conn.execute('SELECT order_id,payload FROM recovery_trade_evidence WHERE venue=? AND mode=? AND account_scope=? AND symbol=? AND trade_id=? AND length(CAST(payload AS BLOB))<=?', (*scope, trade['trade_id'], 65536)).fetchone()
+                    if (indexed is None or indexed['order_id'] != order['order_id']
+                            or indexed['payload'] != json.dumps(trade, sort_keys=True, separators=(',', ':'))):
+                        raise ReconciliationError('receipt economic trade evidence missing or conflicting')
+            return {'digest': digest, 'mode': scan['mode'], 'account_uid': scan['account_uid'],
+                    'requested_symbols': scan['requested_symbols'], 'order_count': scan['order_count'],
+                    'trade_count': scan['trade_count'], 'local_content_consistent': True,
+                    'freshness_verified': False, 'provenance_verified': False, 'account_reconciled': False,
+                    'safe_to_replay': False, 'safe_to_clear_hold': False}
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, TypeError, KeyError, json.JSONDecodeError, RecursionError) as exc:
+        raise ReconciliationError('cannot verify stored scan receipt') from exc

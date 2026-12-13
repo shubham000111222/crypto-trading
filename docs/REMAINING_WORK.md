@@ -186,3 +186,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Persist full scan observations atomically with economic terminal evidence using immutable bounded canonical-JSON hash receipts and consistency checks.
 - [ ] Receipts are not scan authority: verify authentic baseline/external flows/history retention/environment/freshness and implement crash-atomic accounting plus signed release approvals.
+
+- [x] Inspect retained scan receipt and referenced economic registry evidence consistently in one read-only bounded snapshot, refusing corruption/missing data without migration or release.
+- [ ] Independent freshness/provenance/coverage approval, verified baseline/external flows and crash-atomic accounting application remain unfinished.

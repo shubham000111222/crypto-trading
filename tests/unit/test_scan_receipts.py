@@ -127,3 +127,76 @@ def test_conflicting_existing_receipt_index_refuses_and_preserves_hold(tmp_path)
         assert store._query('SELECT COUNT(*) AS n FROM recovery_account_bindings')[0]['n'] == 1
     finally:
         store.close()
+
+
+def test_inspector_verifies_snapshot_without_mutating_accounting_or_holds(tmp_path):
+    from tradebot.execution.scan_receipts import inspect_scan_receipt
+
+    path = tmp_path / 'state.sqlite'
+    store = Store(path)
+    try:
+        receipt = retain_scan_receipt(store, scan(), account_scope='test-account')
+        store.latch_execution_observation_fault('unresolved')
+        before = store._conn.total_changes
+        result = inspect_scan_receipt(path, digest=receipt['digest'])
+        assert result['local_content_consistent'] is True
+        assert result['freshness_verified'] is result['provenance_verified'] is result['safe_to_clear_hold'] is False
+        assert store._conn.total_changes == before
+        assert store.has_execution_observation_fault()
+        assert store.fills() == []
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('fault', ['hash', 'index', 'binding', 'order', 'trade'])
+def test_inspector_refuses_corrupt_or_missing_retained_evidence(tmp_path, fault):
+    from tradebot.execution.scan_receipts import inspect_scan_receipt
+
+    path = tmp_path / 'state.sqlite'
+    store = Store(path)
+    try:
+        raw = scan()
+        # Give the scan one real execution so trade-index integrity is exercised.
+        order = raw['terminal_executions'][0]['order']
+        order.update(status='FILLED', filled_qty='1', quote_qty='10')
+        raw['histories']['BTC/USDT']['orders'][0].update(order)
+        raw['terminal_executions'][0]['trades'] = [
+            {'venue': 'binance', 'symbol': 'BTC/USDT', 'order_id': '42', 'trade_id': '99',
+             'qty': '1', 'quote_qty': '10', 'price': '10', 'commission': '.01',
+             'commission_asset': 'BNB', 'time_ms': '10000'}]
+        raw['trade_count'] = 1
+        raw['retained_history_movements'] = reconstruct_movements(raw['terminal_executions'])
+        receipt = retain_scan_receipt(store, raw, account_scope='test-account')
+        if fault == 'hash':
+            store._exec("UPDATE recovery_scan_receipts SET payload=payload || ' '")
+        elif fault == 'index':
+            store._exec("UPDATE recovery_scan_receipts SET mode='live'")
+        elif fault == 'binding':
+            store._exec('DELETE FROM recovery_account_bindings')
+        elif fault == 'order':
+            store._exec('DELETE FROM recovery_order_evidence')
+        else:
+            store._exec('DELETE FROM recovery_trade_evidence')
+        with pytest.raises(ReconciliationError):
+            inspect_scan_receipt(path, digest=receipt['digest'])
+    finally:
+        store.close()
+
+
+def test_inspector_never_creates_missing_database(tmp_path):
+    from tradebot.execution.scan_receipts import inspect_scan_receipt
+
+    path = tmp_path / 'missing.sqlite'
+    with pytest.raises(ReconciliationError):
+        inspect_scan_receipt(path, digest='a' * 64)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize('digest', ['', 'A' * 64, '../state.sqlite', '0' * 65])
+def test_inspector_rejects_malformed_digest_before_open(tmp_path, digest):
+    from tradebot.execution.scan_receipts import inspect_scan_receipt
+
+    path = tmp_path / 'missing.sqlite'
+    with pytest.raises(ReconciliationError, match='digest'):
+        inspect_scan_receipt(path, digest=digest)
+    assert not path.exists()

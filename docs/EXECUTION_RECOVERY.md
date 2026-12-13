@@ -146,3 +146,13 @@ This opt-in supersedes terminal-only retention if both flags are supplied. It st
 Full observation receipt, terminal economic evidence, account alias and associated audits commit in one SQLite transaction. A conflict or handled audit failure rolls back all new rows. Repeated identical canonical JSON reuses the receipt; changed observations create a new immutable receipt, not an overwrite. Matching content is checked against the digest-index fields on duplicate retention. Existing holds and accounting remain unchanged.
 
 A content hash is **not a signature, independent provenance, freshness attestation or global scan authority**. Caller-supplied Python reports and configured private transport remain trusted process inputs. Repeated observations do not eliminate races. The receipt preserves completeness-denial flags and does not certify transfers, account-wide history/retention, opening baseline, environment or crash-atomic accounting application. Store WAL/NORMAL and backup/clone limitations remain; no power-loss acceptance is implied. No replay/reset approval is created.
+
+## Read-only stored receipt verification
+
+```powershell
+python -m tradebot scan-receipt --mode testnet --digest <64-character-lowercase-sha256>
+```
+
+Use the actual digest returned by retention (replace the placeholder; do not include angle brackets). Opens an existing database mode=ro/query_only and one SQLite read transaction; never instantiates Store, migrates, or creates a missing database. Verifies bounded payload size, SHA256, canonical JSON, report internal consistency, receipt index UID/mode, existing UID binding, and every referenced terminal order/economic trade against their registry payloads. Oversized registry payloads refuse before loading. CLI also requires selected mode to match the stored receipt. Output is a summary rather than raw private evidence.
+
+local_content_consistent=true means only that the observed stored representations agree in that read snapshot. Every result still denies provenance_verified/freshness_verified/account_reconciled/safe_to_replay/safe_to_clear_hold. A malicious writer can rewrite consistent content and recompute hashes; backup rollback/clones and receipt age are not detected as trusted provenance. Extra unrelated registry entries and account activity still require separate global coverage checks. No held state, accounting, audit entries or approval consumption is changed by inspection.

@@ -427,6 +427,22 @@ def cmd_venue_inventory(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scan_receipt(args: argparse.Namespace) -> int:
+    """Verify stored observation consistency without migration or recovery approval."""
+    from .execution.scan_receipts import inspect_scan_receipt
+
+    cfg = _config(args)
+    try:
+        result = inspect_scan_receipt(Path(cfg.settings.db_path), digest=args.digest)
+        if result["mode"] != cfg.mode.value:
+            raise ValueError("receipt mode mismatch")
+    except Exception:  # noqa: BLE001 - do not expose raw stored private evidence
+        print("scan receipt unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
 def cmd_retained_cashflows(args: argparse.Namespace) -> int:
     """Reconstruct retained economic movements without touching accounting state."""
     from .execution.cashflow import retained_movements
@@ -1183,6 +1199,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     venue_inventory = sub.add_parser("venue-inventory", help="private Binance spot balances/open orders (no reset authority)")
     venue_inventory.add_argument("--compare-local", action="store_true", help="diagnose local lifecycle/protection/cash differences")
+
+    receipt = sub.add_parser("scan-receipt", help="read-only local scan receipt integrity check; not recovery approval")
+    receipt.add_argument("--digest", required=True)
 
     cashflows = sub.add_parser("retained-cashflows", help="read-only asset movements from UID-bound evidence; not complete accounting")
     cashflows.add_argument("--account-uid", required=True)
@@ -3161,6 +3180,7 @@ def main(argv: list[str] | None = None) -> int:
         "order-evidence": cmd_order_evidence,
         "order-history": cmd_order_evidence,
         "retained-cashflows": cmd_retained_cashflows,
+        "scan-receipt": cmd_scan_receipt,
         "venue-inventory": cmd_venue_inventory,
         "reconciliation-scan": cmd_venue_inventory,
         "pending-submissions": cmd_pending_submissions,

@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1959 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1970 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -450,3 +450,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 
 - [x] Opt-in immutable full scan observation receipts committed atomically with terminal evidence/bindings/audits; canonical hash/dedup and consistency validation, no authority claim.
 - [ ] Independent signed provenance/freshness/coverage approval and crash-atomic applied accounting still required; receipt hash is not a recovery approval.
+
+- [x] Read-only bounded receipt hash/canonical/index/report/account-binding/order/trade consistency verifier and scan-receipt CLI; no provenance/freshness/recovery approval claim.
