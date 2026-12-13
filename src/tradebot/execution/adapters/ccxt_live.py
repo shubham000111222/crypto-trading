@@ -17,7 +17,9 @@ Safety choices baked in here:
 
 from __future__ import annotations
 
+import asyncio
 import math
+from contextlib import suppress
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn
 
@@ -255,6 +257,14 @@ class CcxtLiveAdapter(ExchangeAdapter):
             )
         raise PermanentExchangeError(reason)
 
+    def _hold_interrupted_order(self, order_id: str) -> None:
+        """Cancellation does not establish the outcome of a private venue call."""
+        guard = self._initial_killswitch
+        if guard is not None:
+            guard.latch_local_entry_hold()
+            with suppress(BaseException):
+                guard.latch_execution_observation_fault(order_id)
+
     def _retain_dust(self, request: OrderRequest, rules: MarketRules) -> None:
         if self.killswitch is not None:
             self.killswitch.latch_execution_observation_fault(request.client_order_id)
@@ -434,6 +444,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 )
             else:  # pragma: no cover
                 raise PermanentExchangeError(f"unsupported order type {request.type}")
+        except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+            self._hold_interrupted_order(request.client_order_id)
+            raise
         except Exception as exc:  # noqa: BLE001
             raise self._translate(exc) from exc
 
@@ -492,6 +505,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 self.killswitch.store, report, mode=self.mode.value, account_scope=account_scope
             )
             return report
+        except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+            self._hold_interrupted_order(exchange_order_id)
+            raise
         except Exception:  # noqa: BLE001 - incomplete private evidence must not release trading
             if self.killswitch is not None:
                 self.killswitch.latch_execution_observation_fault(exchange_order_id)
@@ -510,6 +526,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
             if fresh is None or fresh.status.is_open:
                 raise PermanentExchangeError("cancellation outcome is unconfirmed")
             self._emit_observed_fill(client_order_id, fresh)
+        except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+            self._hold_interrupted_order(client_order_id)
+            raise
         except Exception as exc:  # noqa: BLE001
             if self.killswitch is not None:
                 self.killswitch.latch_execution_observation_fault(client_order_id)
@@ -538,6 +557,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
             raw = await self.exchange.fetch_order(
                 order.exchange_order_id or client_order_id, symbol, {"clientOrderId": client_order_id}
             )
+        except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+            self._hold_interrupted_order(client_order_id)
+            raise
         except Exception as exc:  # noqa: BLE001
             raise self._translate(exc) from exc
         self._apply_order_observation(order, raw)

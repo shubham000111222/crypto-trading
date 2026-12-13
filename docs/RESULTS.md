@@ -972,3 +972,7 @@ Store.transaction now includes COMMIT inside BaseException handling, rolls back 
 ## Preserve safety state on engine task cancellation
 
 Engine fill failure boundary includes BaseException, local hold before best-effort durable observation fault and diagnostics. Protection failure boundary similarly includes cancellation and holds before logging; diagnostic failure cannot mask original error or skip safety latching. Original cancellation propagates, pending journals/claims/intents remain, and no blind flatten is attempted. Six actual asyncio task-cancellation cases cover placement/fill-at-protection and failed logging/fault persistence. Full **1984 passed, 2 skipped, 2 warnings**, Ruff/mypy118 clean. Containment only: partly applied accounting/unprotected exposure can remain and still requires independent crash-safe recovery.
+
+## Adapter private-call interruption containment
+
+Added explicit cancellation/interrupt handling for CCXT create/cancel/get_order/terminal inspection. Original guard held first, best-effort durable observation fault cannot mask original interruption; unresolved creation fences and conservative cache retained. Ten task-cancellation cases cover fake venue acceptance/cancel action, canceled post-cancel final query, order polling and evidence query with failed fault storage variants. Full **1994 passed, 2 skipped, 2 warnings**, Ruff/mypy118 clean. No exchange acceptance, durable journal for every direct observation, automatic retry/release or crash-atomic applied accounting claimed.

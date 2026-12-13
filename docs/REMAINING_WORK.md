@@ -195,3 +195,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Cancelled fill/protection tasks preserve claims/intents, latch local/best-effort durable fault and propagate original cancellation despite diagnostic failures.
 - [ ] Cancellation containment does not complete atomic accounting/rebuild, safe protection reconciliation or independently authenticated replay/release.
+
+- [x] Direct CCXT private-call interruption containment extends engine handling; unknown create/cancel/query outcomes held without invented status/resubmission.
+- [ ] Durable observation coverage under failed storage/process death, complete accounting atomicity and independently verified venue recovery remain open.

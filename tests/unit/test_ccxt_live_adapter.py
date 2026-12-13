@@ -1276,3 +1276,68 @@ def test_terminal_inspection_retains_evidence_once_and_latches_on_conflict(monke
     assert adapter.killswitch.store.has_execution_observation_fault()
     assert not adapter.killswitch.can_open_entries()
     assert len(adapter.killswitch.store.events(kinds=['execution_evidence_retained'])) == 1
+
+
+@pytest.mark.parametrize('operation', ['create', 'cancel', 'cancel-followup', 'fetch', 'inspect'])
+@pytest.mark.parametrize('fault_write_fails', [False, True])
+def test_adapter_private_call_cancellation_holds_and_preserves_unknown_outcome(operation, fault_write_fails, monkeypatch):
+    async def scenario():
+        adapter, exchange = adapter_with_without_connect()
+        await adapter.connect()
+        req = request()
+        if operation != 'create':
+            await adapter.place_order(req)
+        entered = asyncio.Event()
+        original_create, original_cancel = exchange.create_order, exchange.cancel_order
+
+        async def blocked(*args, **kwargs):
+            # A request has crossed the adapter boundary. Do not infer whether the
+            # venue acted simply because the caller stopped waiting.
+            if operation == 'create':
+                await original_create(*args, **kwargs)
+            elif operation == 'cancel':
+                await original_cancel(*args, **kwargs)
+            entered.set()
+            await asyncio.Event().wait()
+
+        if operation == 'create':
+            monkeypatch.setattr(exchange, 'create_order', blocked)
+            coroutine = adapter.place_order(req)
+        elif operation == 'cancel':
+            monkeypatch.setattr(exchange, 'cancel_order', blocked)
+            coroutine = adapter.cancel_order(req.client_order_id)
+        elif operation == 'cancel-followup':
+            monkeypatch.setattr(exchange, 'fetch_order', blocked)
+            coroutine = adapter.cancel_order(req.client_order_id)
+        elif operation == 'fetch':
+            monkeypatch.setattr(exchange, 'fetch_order', blocked)
+            coroutine = adapter.get_order(req.client_order_id)
+        else:
+            monkeypatch.setattr('tradebot.execution.adapters.ccxt_live.reconcile_terminal_order', blocked)
+            coroutine = adapter.inspect_terminal_execution(SYMBOL, '42', account_scope='test-account')
+        task = asyncio.create_task(coroutine)
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        if fault_write_fails:
+            def fail(*args, **kwargs):
+                raise OSError('fault persistence unavailable')
+
+            monkeypatch.setattr(adapter.killswitch.store, 'latch_execution_observation_fault', fail)
+        task.cancel('interrupted private operation')
+        with pytest.raises(asyncio.CancelledError, match='interrupted private operation'):
+            await task
+        assert not adapter.killswitch.can_open_entries()
+        if not fault_write_fails:
+            assert adapter.killswitch.store.has_execution_observation_fault()
+        if operation == 'create':
+            assert adapter.killswitch.store.has_pending_submission()
+            assert req.client_order_id not in adapter.orders
+            assert len(exchange.created) == 1
+        else:
+            assert adapter.orders[req.client_order_id].status is OrderStatus.SUBMITTED
+        assert not adapter.killswitch.store.fills()
+
+    def adapter_with_without_connect():
+        exchange = FakeExchange(symbols=load_config().symbol_names())
+        return build(exchange), exchange
+
+    asyncio.run(scenario())
