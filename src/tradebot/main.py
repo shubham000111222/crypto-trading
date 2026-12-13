@@ -449,7 +449,8 @@ def cmd_journal_replay(args: argparse.Namespace) -> int:
 
     cfg = _config(args)
     try:
-        result = replay_journal(Path(cfg.settings.db_path), mode=cfg.mode.value, account_uid=args.account_uid)
+        result = replay_journal(Path(cfg.settings.db_path), mode=cfg.mode.value, account_uid=args.account_uid,
+                                compare_evidence=args.compare_evidence)
     except Exception:  # noqa: BLE001 - avoid raw private payloads in diagnostics
         print("journal replay unavailable or inconsistent; holds unchanged", file=sys.stderr)
         return 1
@@ -1219,6 +1220,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     journal = sub.add_parser("journal-replay", help="read-only shadow asset projection and consistency digest; no live application/release")
     journal.add_argument("--account-uid", required=True)
+    journal.add_argument("--compare-evidence", action="store_true", help="cross-check retained order/trade evidence in the same snapshot")
 
     cashflows = sub.add_parser("retained-cashflows", help="read-only asset movements from UID-bound evidence; not complete accounting")
     cashflows.add_argument("--account-uid", required=True)

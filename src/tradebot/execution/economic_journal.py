@@ -63,7 +63,7 @@ def _journal_executions(conn: sqlite3.Connection, reports: list[dict[str, Any]])
             'live_ledger_applied': False, 'safe_to_clear_hold': False, 'history_complete': False}
 
 
-def replay_journal(path: Path | str, *, mode: str, account_uid: str) -> dict[str, Any]:
+def replay_journal(path: Path | str, *, mode: str, account_uid: str, compare_evidence: bool = False) -> dict[str, Any]:
     """Read-only bounded snapshot; rebuild economics rather than trust saved deltas.
 
     This is a relative movement projection, never an opening/closing balance proof.
@@ -94,6 +94,41 @@ def replay_journal(path: Path | str, *, mode: str, account_uid: str) -> dict[str
             raise ReconciliationError('journal replay exceeds snapshot budget')
         rows = conn.execute('SELECT symbol,trade_id,payload,movements FROM economic_journal '
                             'WHERE venue=? AND mode=? AND account_uid=? ORDER BY symbol,trade_id', scope).fetchall()
+        retained: dict[tuple[str, str], dict[str, Any]] = {}
+        if compare_evidence:
+            evidence_scope = ('binance', mode, 'uid:' + uid)
+            for table in ('recovery_order_evidence', 'recovery_trade_evidence'):
+                budget = conn.execute(f'SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))),0) '
+                                      f'FROM {table} WHERE venue=? AND mode=? AND account_scope=?', evidence_scope).fetchone()
+                if budget[0] > 10000 or budget[1] > 16 * 1024 * 1024:
+                    raise ReconciliationError('retained evidence comparison exceeds snapshot budget')
+            orders = conn.execute('SELECT symbol,order_id,payload FROM recovery_order_evidence '
+                                  'WHERE venue=? AND mode=? AND account_scope=?', evidence_scope).fetchall()
+            for saved in orders:
+                container = json.loads(saved['payload'])
+                if not isinstance(container, dict) or set(container) != {'order', 'trades'}:
+                    raise ReconciliationError('invalid retained order container')
+                order, trades = _canonical(container | {'totals_match': True, 'safe_to_replay': False,
+                                                       'safe_to_clear_hold': False, 'account_reconciled': False})
+                if order['symbol'] != saved['symbol'] or order['order_id'] != saved['order_id']:
+                    raise ReconciliationError('retained order identity mismatch')
+                for trade in trades:
+                    key = (trade['symbol'], trade['trade_id'])
+                    if key in retained or len(retained) >= 10000:
+                        raise ReconciliationError('duplicate or oversized retained trade set')
+                    retained[key] = {'trade': trade, 'side': order['side'],
+                                     'client_order_id': order['client_order_id']}
+            indexed = conn.execute('SELECT symbol,trade_id,order_id,payload FROM recovery_trade_evidence '
+                                   'WHERE venue=? AND mode=? AND account_scope=?', evidence_scope).fetchall()
+            if len(indexed) != len(retained):
+                raise ReconciliationError('retained trade index is incomplete')
+            for saved in indexed:
+                expected_trade = retained.get((saved['symbol'], saved['trade_id']))
+                if (expected_trade is None or json.loads(saved['payload']) != expected_trade['trade']
+                        or saved['order_id'] != expected_trade['trade']['order_id']):
+                    raise ReconciliationError('retained trade index disagrees with order evidence')
+            if set(retained) != {(row['symbol'], row['trade_id']) for row in rows}:
+                raise ReconciliationError('journal and retained trade sets disagree')
         totals: dict[str, Decimal] = defaultdict(Decimal)
         fees: dict[str, Decimal] = defaultdict(Decimal)
         digest = hashlib.sha256()
@@ -104,6 +139,8 @@ def replay_journal(path: Path | str, *, mode: str, account_uid: str) -> dict[str
                 payload = json.loads(row['payload'])
                 if not isinstance(payload, dict) or set(payload) != {'trade', 'side', 'client_order_id'}:
                     raise ReconciliationError('invalid journal payload shape')
+                if compare_evidence and retained.get((row['symbol'], row['trade_id'])) != payload:
+                    raise ReconciliationError('journal attribution disagrees with retained evidence')
                 trade = payload['trade']
                 if not isinstance(trade, dict):
                     raise ReconciliationError('invalid journal trade')
@@ -136,6 +173,7 @@ def replay_journal(path: Path | str, *, mode: str, account_uid: str) -> dict[str
                 'asset_movements': {asset: str(value) for asset, value in sorted(totals.items())},
                 'commissions': {asset: str(value) for asset, value in sorted(fees.items())},
                 'digest': digest.hexdigest(), 'local_consistency_checked': True,
+                'retained_evidence_checked': compare_evidence,
                 'history_complete': False, 'live_ledger_applied': False, 'safe_to_clear_hold': False}
     except (ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as exc:
         raise ReconciliationError('journal replay refused invalid or unavailable state') from exc

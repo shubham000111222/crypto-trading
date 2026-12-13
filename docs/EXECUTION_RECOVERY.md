@@ -230,3 +230,11 @@ python -m tradebot journal-replay --mode testnet --account-uid 12345
 ```
 
 Use the actual configured private account UID, not the example. Rebuilds relative asset/commission totals from one read-only journal snapshot, revalidates canonical trade identity and saved movement vectors, refuses invalid/oversized state and emits a scope-bound deterministic digest. Limit10000 trades/16MiB stored payload+vectors. No migration, fill/position/risk mutation, opening-balance adoption or hold release. Empty scope is an empty projection, not proof of no trading. The digest certifies no provenance: consistent malicious rewrites/deletions, incomplete history, missing transfers and backup rollback remain outside this local check. Synthetic one-trade containers used internally validate row schema only and never claim complete order history.
+
+### Cross-check evidence and shadow journal
+
+```powershell
+python -m tradebot journal-replay --mode testnet --account-uid 12345 --compare-evidence
+```
+
+Optional comparison checks UID-bound retained order payloads, indexed trades and journal under the same SQLite read snapshot. Missing/extra trades, changed order/row identity, altered indexed economics or side/client attribution refuse. Each evidence table is capped10000 rows/16MiB, expanded trade set capped10000. Older retained evidence without journal rows refuses until explicitly re-retained; no auto-repair occurs. A successful check means local representation consistency only, not complete venue history, authenticated opening balances, external-flow coverage or recovery permission. Empty histories can agree and still prove nothing about the account. Consistent deletion or coordinated rewriting of all representations remains undetected without independently trusted evidence. No holds are cleared.

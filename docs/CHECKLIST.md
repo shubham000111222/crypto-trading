@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 2099 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2107 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -489,3 +489,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Single/batch terminal evidence retention journals exact shadow trade movements in the same transaction as evidence, UID binding and audit; any conflict/audit failure rolls back all new state.
 
 - [x] Bounded read-only journal-replay rebuilds relative asset movements from validated payloads, checks saved vectors and emits a scope-bound local digest; no live application/release.
+
+- [x] Optional journal replay cross-check verifies retained order payloads/trade index and shadow journal identity sets/attribution within one bounded read-only snapshot.

@@ -227,3 +227,47 @@ def test_replay_missing_database_does_not_create_it(tmp_path):
     with pytest.raises(ReconciliationError):
         replay_journal(path, mode='testnet', account_uid='12345')
     assert not path.exists()
+
+
+def test_replay_crosschecks_retained_evidence_in_same_snapshot(tmp_path):
+    from tradebot.execution.economic_journal import replay_journal
+    from tradebot.execution.evidence_registry import retain_execution_evidence
+
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    retain_execution_evidence(store, evidence(), mode='testnet', account_scope='primary')
+    result = replay_journal(path, mode='testnet', account_uid='12345', compare_evidence=True)
+    assert result['retained_evidence_checked'] is True
+    assert result['safe_to_clear_hold'] is False
+    assert result['trade_count'] == 1
+
+
+@pytest.mark.parametrize('fault', ['missing-journal', 'missing-order', 'missing-index', 'extra-journal',
+                                  'attribution', 'index-payload', 'order-key'])
+def test_evidence_crosscheck_refuses_incomplete_or_conflicting_representations(tmp_path, fault):
+    from tradebot.execution.economic_journal import replay_journal
+    from tradebot.execution.evidence_registry import retain_execution_evidence
+
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    retain_execution_evidence(store, evidence(), mode='testnet', account_scope='primary')
+    if fault == 'extra-journal':
+        journal_executions(store, [evidence(oid='43', tid='100')])
+    else:
+        with store.transaction() as conn:
+            if fault == 'missing-journal':
+                conn.execute('DELETE FROM economic_journal')
+            elif fault == 'missing-order':
+                conn.execute('DELETE FROM recovery_order_evidence')
+            elif fault == 'missing-index':
+                conn.execute('DELETE FROM recovery_trade_evidence')
+            elif fault == 'order-key':
+                conn.execute("UPDATE recovery_order_evidence SET order_id='123'")
+            elif fault == 'index-payload':
+                conn.execute("UPDATE recovery_trade_evidence SET payload='{}'")
+            else:
+                payload = json.loads(conn.execute('SELECT payload FROM economic_journal').fetchone()[0])
+                payload['client_order_id'] = 'different'
+                conn.execute('UPDATE economic_journal SET payload=?', (json.dumps(payload),))
+    with pytest.raises(ReconciliationError):
+        replay_journal(path, mode='testnet', account_uid='12345', compare_evidence=True)
