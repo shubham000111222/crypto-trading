@@ -865,6 +865,19 @@ class Engine:
     # fills and position lifecycle
     # ------------------------------------------------------------------
     async def _on_fill(self, fill: Fill, *, pending_id: str) -> None:
+        try:
+            await self._apply_pending_fill(fill, pending_id=pending_id)
+        except Exception as exc:  # noqa: BLE001 - any partial accounting requires recovery
+            self.killswitch.latch_local_entry_hold()
+            # Pending journal/claim remains authoritative across restart. Logging
+            # failure must not replace the original error or weaken the local hold.
+            with contextlib.suppress(Exception):
+                self._log("fill_application_failed", {"pending_id": pending_id,
+                          "order_id": fill.order_id, "error_type": type(exc).__name__,
+                          "recovery_required": True}, level="CRIT", actor="ledger")
+            raise
+
+    async def _apply_pending_fill(self, fill: Fill, *, pending_id: str) -> None:
         self.stats.fills += 1
         try:
             self.slippage.observe(fill, book=self.market.book(fill.symbol))
@@ -913,7 +926,7 @@ class Engine:
                 self._log(
                     "ledger_error", {"error": str(exc), "fill": fill.to_dict()}, level="CRIT", actor="ledger"
                 )
-                return
+                raise
             pos = self.ledger.get(fill.symbol, fill.strategy)
             if pos is not None:
                 self.store.save_position(pos)
@@ -931,7 +944,7 @@ class Engine:
                     "ledger_error", {"error": str(exc), "fill": fill.to_dict()}, level="CRIT", actor="ledger"
                 )
                 self._exiting.pop(key, None)
-                return
+                raise
             remaining = self.ledger.get(fill.symbol, fill.strategy)
             if remaining is not None:
                 if qty_before > 0 and remaining.qty < qty_before:

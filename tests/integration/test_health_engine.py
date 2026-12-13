@@ -438,7 +438,8 @@ async def test_fill_ledger_error_keeps_durable_hold(engine):
     assert engine.store.has_pending_fill()
     assert not engine.killswitch.can_open_entries()
     kind, payload = engine.queue.get_nowait()
-    await engine.dispatch(kind, payload)
+    with pytest.raises(ValueError, match="no open position"):
+        await engine.dispatch(kind, payload)
     assert engine.store.has_pending_fill()
     assert engine.unapplied_fills == 1
     assert not engine.store.fills()
@@ -862,3 +863,27 @@ async def test_unverified_pending_fill_never_reaches_ledger(engine, monkeypatch,
         await engine._on_fill(fill, pending_id=identifier)
     assert engine.ledger.cash == cash
     assert not engine.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('error', [ValueError, ArithmeticError, OSError])
+async def test_fill_failure_boundary_holds_and_preserves_callback(engine, monkeypatch, error):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+
+    fill = Fill(order_id='failing-entry', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+                price=Decimal('100'), qty=Decimal('1'), fee=Decimal('0'), ts=START)
+    identifier = engine.store.journal_pending_fill(fill)
+
+    def fail(*args):
+        raise error('injected accounting failure')
+
+    monkeypatch.setattr(engine.ledger, 'on_fill', fail)
+    with pytest.raises(error):
+        await engine._on_fill(fill, pending_id=identifier)
+    assert not engine.killswitch.can_open_entries()
+    assert engine.store.has_pending_fill()
+    assert engine.store.kv_get('fill_processing:' + identifier) is not None
+    assert engine.store.fills() == []
+    event = engine.store.events(kinds=['fill_application_failed'])[0]['payload']
+    assert event['error_type'] == error.__name__ and event['recovery_required']
