@@ -1249,3 +1249,29 @@ def test_dust_refusal_durably_retains_exposure_and_blocks_entries():
     assert adapter.killswitch.store.has_execution_observation_fault()
     assert not adapter.killswitch.can_open_entries()
     assert exchange.created == []
+
+
+def test_terminal_inspection_retains_evidence_once_and_latches_on_conflict(monkeypatch):
+    from copy import deepcopy
+
+    adapter, _ = adapter_with()
+    report = {'totals_match': True, 'safe_to_replay': False, 'safe_to_clear_hold': False,
+              'account_reconciled': False,
+              'order': {'order_id': '42', 'symbol': SYMBOL, 'client_order_id': 'tb-42',
+                        'status': 'CANCELED', 'side': 'SELL', 'qty': '1', 'filled_qty': '0', 'quote_qty': '0'},
+              'trades': []}
+
+    async def collect(*args):
+        return deepcopy(report)
+
+    monkeypatch.setattr('tradebot.execution.adapters.ccxt_live.reconcile_terminal_order', collect)
+    first = asyncio.run(adapter.inspect_terminal_execution(SYMBOL, '42', account_scope='test-account'))
+    second = asyncio.run(adapter.inspect_terminal_execution(SYMBOL, '42', account_scope='test-account'))
+    assert first['retention']['new_order'] is True
+    assert second['retention']['new_order'] is False
+    report['order']['client_order_id'] = 'conflicting'
+    with pytest.raises(ValueError, match='conflicting'):
+        asyncio.run(adapter.inspect_terminal_execution(SYMBOL, '42', account_scope='test-account'))
+    assert adapter.killswitch.store.has_execution_observation_fault()
+    assert not adapter.killswitch.can_open_entries()
+    assert len(adapter.killswitch.store.events(kinds=['execution_evidence_retained'])) == 1

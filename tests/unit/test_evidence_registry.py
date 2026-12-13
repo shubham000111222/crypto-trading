@@ -1,0 +1,173 @@
+"""Retained economic identities are not applied fills or reset authority."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from decimal import Decimal
+
+import pytest
+
+from tradebot.core.store import Store
+from tradebot.execution.evidence_registry import retain_execution_evidence
+from tradebot.execution.order_reconciliation import ReconciliationError
+
+
+def report():
+    return {'totals_match': True, 'safe_to_replay': False, 'safe_to_clear_hold': False,
+            'account_reconciled': False,
+            'order': {'order_id': '42', 'symbol': 'BTC/USDT', 'client_order_id': 'tb-42',
+                      'status': 'FILLED', 'side': 'SELL', 'qty': '1', 'filled_qty': '1', 'quote_qty': '10'},
+            'trades': [{'venue': 'binance', 'symbol': 'BTC/USDT', 'trade_id': '99', 'order_id': '42',
+                        'qty': '1', 'quote_qty': '10', 'price': '10', 'commission': '.01',
+                        'commission_asset': 'BNB', 'time_ms': '10000'}]}
+
+
+def retain(store, payload=None, **kwargs):
+    return retain_execution_evidence(store, payload or report(), mode='testnet', account_scope='account-a', **kwargs)
+
+
+def count(store, table):
+    # Table names are constants in these tests, not untrusted inputs.
+    return store._query(f'SELECT COUNT(*) AS n FROM {table}')[0]['n']
+
+
+def test_restart_deduplicates_same_economic_trade_without_accounting_or_hold_mutation(tmp_path):
+    path = tmp_path / 'state.sqlite'
+    store = Store(path)
+    store.latch_execution_observation_fault('existing-fault')
+    assert retain(store)['new_order'] is True
+    store.close()
+    reopened = Store(path)
+    try:
+        result = retain(reopened)
+        assert result['new_order'] is False
+        assert result['safe_to_replay'] is result['safe_to_clear_hold'] is False
+        assert count(reopened, 'recovery_trade_evidence') == 1
+        assert count(reopened, 'recovery_order_evidence') == 1
+        assert count(reopened, 'fills') == count(reopened, 'positions') == 0
+        assert reopened.has_execution_observation_fault()
+        assert len(reopened.events(kinds=['execution_evidence_retained'])) == 1
+    finally:
+        reopened.close()
+
+
+def test_equivalent_decimal_spelling_and_trade_order_are_idempotent(tmp_path):
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        raw = report()
+        raw['trades'][0].update(qty='.4', quote_qty='4', commission='.004')
+        second = deepcopy(raw['trades'][0])
+        second.update(trade_id='100', qty='.6', quote_qty='6', commission='.006')
+        raw['trades'].append(second)
+        retain(store, raw)
+        raw['order']['qty'] = '1.000'
+        raw['trades'].reverse()
+        raw['trades'][0]['price'] = '10.0000'
+        assert retain(store, raw)['new_order'] is False
+        assert count(store, 'recovery_trade_evidence') == 2
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('field,value', [('commission', '.02'), ('commission_asset', 'BTC'),
+                                        ('price', '11'), ('time_ms', '10001')])
+def test_changed_economic_trade_is_never_overwritten(tmp_path, field, value):
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        retain(store)
+        changed = report()
+        changed['trades'][0][field] = value
+        with pytest.raises(ReconciliationError, match='conflicting'):
+            retain(store, changed)
+        assert count(store, 'recovery_trade_evidence') == 1
+        assert len(store.events(kinds=['execution_evidence_retained'])) == 1
+    finally:
+        store.close()
+
+
+def test_trade_reuse_across_different_orders_rolls_back_earlier_inserts(tmp_path):
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        retain(store)
+        changed = report()
+        changed['order'].update(order_id='43', qty='2', filled_qty='2', quote_qty='20')
+        changed['trades'][0]['order_id'] = '43'
+        earlier = deepcopy(changed['trades'][0])
+        earlier['trade_id'] = '98'
+        changed['trades'].insert(0, earlier)
+        with pytest.raises(ReconciliationError, match='economic trade identity'):
+            retain(store, changed)
+        assert count(store, 'recovery_trade_evidence') == 1
+        assert count(store, 'recovery_order_evidence') == 1
+    finally:
+        store.close()
+
+
+def test_audit_failure_rolls_back_all_evidence(tmp_path, monkeypatch):
+    store = Store(tmp_path / 'state.sqlite')
+
+    def fail(*args, **kwargs):
+        raise OSError('audit failed')
+
+    monkeypatch.setattr(store, 'log_event', fail)
+    try:
+        with pytest.raises(OSError, match='audit failed'):
+            retain(store)
+        assert count(store, 'recovery_trade_evidence') == count(store, 'recovery_order_evidence') == 0
+    finally:
+        store.close()
+
+
+def test_two_connections_racing_retain_exactly_once(tmp_path):
+    path = tmp_path / 'state.sqlite'
+    one, two = Store(path), Store(path)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(retain, [one, two]))
+        assert sum(result['new_order'] for result in results) == 1
+        assert count(one, 'recovery_trade_evidence') == 1
+        assert len(one.events(kinds=['execution_evidence_retained'])) == 1
+    finally:
+        one.close()
+        two.close()
+
+
+@pytest.mark.parametrize('scope,mode', [('', 'live'), ('api/key', 'live'), ('account-a', 'paper')])
+def test_explicit_scope_and_mode_required(tmp_path, scope, mode):
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        with pytest.raises(ReconciliationError):
+            retain_execution_evidence(store, report(), account_scope=scope, mode=mode)
+        assert count(store, 'recovery_trade_evidence') == 0
+    finally:
+        store.close()
+
+
+def test_accounts_and_modes_are_separate_namespaces(tmp_path):
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        for mode, scope in [('live', 'a'), ('testnet', 'a'), ('testnet', 'b')]:
+            retain_execution_evidence(store, report(), mode=mode, account_scope=scope)
+        assert count(store, 'recovery_trade_evidence') == 3
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('fault', ['authority', 'totals', 'duplicate', 'missing', 'nonfinite'])
+def test_untrusted_report_cannot_bypass_validation(tmp_path, fault):
+    store = Store(tmp_path / 'state.sqlite')
+    raw = report()
+    if fault == 'authority':
+        raw['safe_to_replay'] = True
+    elif fault == 'totals':
+        raw['trades'][0]['qty'] = '.5'
+    elif fault == 'duplicate':
+        raw['trades'].append(deepcopy(raw['trades'][0]))
+    elif fault == 'missing':
+        del raw['trades'][0]['commission_asset']
+    else:
+        raw['trades'][0]['qty'] = str(Decimal('NaN'))
+    try:
+        with pytest.raises(ValueError):
+            retain(store, raw)
+        assert count(store, 'recovery_trade_evidence') == 0
+    finally:
+        store.close()

@@ -97,6 +97,27 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, updated_at);
 
+-- Private recovery evidence is intentionally separate from applied accounting fills.
+CREATE TABLE IF NOT EXISTS recovery_order_evidence (
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_scope TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (venue, mode, account_scope, symbol, order_id)
+);
+CREATE TABLE IF NOT EXISTS recovery_trade_evidence (
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_scope TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    trade_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (venue, mode, account_scope, symbol, trade_id)
+);
+
 CREATE TABLE IF NOT EXISTS fills (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,

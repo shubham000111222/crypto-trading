@@ -153,3 +153,6 @@ Limit/stop-limit rounded-value minimum notional, conservative stop-limit side re
 ### Market-filter and recovery implementation increment
 
 Implemented Binance spot submission-time market/stop-market notional/optional market-lot admission, conservative durable dust retention and private single-terminal-order execution evidence (order-evidence CLI). Details/PowerShell usage: [EXECUTION_RECOVERY.md](EXECUTION_RECOVERY.md). Earlier broad market-filter gap is now narrowed to unsupported venues/windows, metadata freshness and activation-time changes. Dust records are retained proposals, not completed liquidation. Global authoritative reconciliation, economic-ID recovery deduplication and crash-atomic position/risk/accounting application remain open; do not mark D–I/live readiness complete.
+
+- [x] Durable private economic-evidence deduplication across inspection/restart/connections, with scoped conflict refusal and all-or-nothing retention.
+- [ ] Economic-ID deduplication during actual fill/accounting application (distinct from evidence retention); authoritative account binding/global coverage and crash acceptance remain open.

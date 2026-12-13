@@ -477,13 +477,19 @@ class CcxtLiveAdapter(ExchangeAdapter):
             raise PermanentExchangeError("could not acknowledge submission outcome") from exc
         return order
 
-    async def inspect_terminal_execution(self, symbol: str, exchange_order_id: str) -> dict[str, Any]:
+    async def inspect_terminal_execution(
+        self, symbol: str, exchange_order_id: str, *, account_scope: str
+    ) -> dict[str, Any]:
         """Fetch private economic trade evidence; never replay or release entry holds."""
         try:
             report = await reconcile_terminal_order(self.exchange, symbol, exchange_order_id)
             if self.killswitch is None:
                 raise PermanentExchangeError("durable reconciliation evidence store required")
-            self.killswitch.store.log_event("terminal_execution_evidence", report, actor="live_adapter")
+            from ..evidence_registry import retain_execution_evidence
+
+            report["retention"] = retain_execution_evidence(
+                self.killswitch.store, report, mode=self.mode.value, account_scope=account_scope
+            )
             return report
         except Exception:  # noqa: BLE001 - incomplete private evidence must not release trading
             if self.killswitch is not None:
