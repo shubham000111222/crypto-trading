@@ -1341,3 +1341,42 @@ def test_adapter_private_call_cancellation_holds_and_preserves_unknown_outcome(o
         return build(exchange), exchange
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('missing', [True, False])
+def test_missing_or_null_fill_total_cannot_replace_valid_cached_observation(missing):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    prior = (order.status, order.filled_qty, order.avg_fill_price, order.updated_at)
+    if missing:
+        del exchange.order_state['x1']['filled']
+    else:
+        exchange.order_state['x1']['filled'] = None
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert (order.status, order.filled_qty, order.avg_fill_price, order.updated_at) == prior
+    assert adapter.killswitch.store.has_execution_observation_fault()
+    assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('missing', [True, False])
+def test_initial_response_without_explicit_fill_total_keeps_submission_unresolved(missing, monkeypatch):
+    adapter, exchange = adapter_with()
+    original = exchange.create_order
+
+    async def create(*args, **kwargs):
+        raw = await original(*args, **kwargs)
+        if missing:
+            del raw['filled']
+        else:
+            raw['filled'] = None
+        return raw
+
+    monkeypatch.setattr(exchange, 'create_order', create)
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.place_order(request()))
+    assert len(exchange.created) == 1
+    assert adapter.killswitch.store.has_pending_submission()
+    assert adapter.killswitch.store.has_execution_observation_fault()
+    assert adapter.killswitch.store.fills() == []
+    assert not adapter.killswitch.can_open_entries()

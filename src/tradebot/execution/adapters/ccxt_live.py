@@ -585,9 +585,10 @@ class CcxtLiveAdapter(ExchangeAdapter):
             status = _status_of(raw.get("status"))
             filled_raw = raw.get("filled")
             average_raw = raw.get("average")
-            if isinstance(filled_raw, bool) or isinstance(average_raw, bool):
-                raise ValueError("boolean fill total")
-            filled = D(str(filled_raw if filled_raw is not None else 0))
+            if (isinstance(filled_raw, bool) or not isinstance(filled_raw, (str, int, float, Decimal))
+                    or isinstance(average_raw, bool)):
+                raise ValueError("missing or invalid explicit fill total")
+            filled = D(str(filled_raw))
             average = D(str(average_raw if average_raw is not None else 0))
             if (not filled.is_finite() or filled < max(order.filled_qty, self.seen_fills.get(order.client_order_id, ZERO))
                     or filled > order.qty):

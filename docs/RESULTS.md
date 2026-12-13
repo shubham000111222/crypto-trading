@@ -976,3 +976,7 @@ Engine fill failure boundary includes BaseException, local hold before best-effo
 ## Adapter private-call interruption containment
 
 Added explicit cancellation/interrupt handling for CCXT create/cancel/get_order/terminal inspection. Original guard held first, best-effort durable observation fault cannot mask original interruption; unresolved creation fences and conservative cache retained. Ten task-cancellation cases cover fake venue acceptance/cancel action, canceled post-cancel final query, order polling and evidence query with failed fault storage variants. Full **1994 passed, 2 skipped, 2 warnings**, Ruff/mypy118 clean. No exchange acceptance, durable journal for every direct observation, automatic retry/release or crash-atomic applied accounting claimed.
+
+## Explicit cumulative quantity evidence
+
+CCXT observation parsing refuses missing/null or unsupported-type filled totals instead of defaulting unavailable evidence to zero. Existing cache remains unchanged; initial malformed response retains usable venue identity plus unresolved submission fence and observation fault without invented fill callback. Four regressions cover missing/null initial and polled observations. Full **1998 passed, 2 skipped, 2 warnings**, Ruff/mypy118 clean. This does not solve status/quantity consistency, cumulative-average rounding, authoritative fee/trade application or global recovery.

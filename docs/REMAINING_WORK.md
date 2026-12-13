@@ -198,3 +198,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Direct CCXT private-call interruption containment extends engine handling; unknown create/cancel/query outcomes held without invented status/resubmission.
 - [ ] Durable observation coverage under failed storage/process death, complete accounting atomicity and independently verified venue recovery remain open.
+
+- [x] Missing/null cumulative fill quantity refuses before cache mutation/acknowledgement; uncertainty retains observation hold and submission fence.
