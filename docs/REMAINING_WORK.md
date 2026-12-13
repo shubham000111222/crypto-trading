@@ -202,3 +202,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Missing/null cumulative fill quantity refuses before cache mutation/acknowledgement; uncertainty retains observation hold and submission fence.
 
 - [x] Explicit partial/new/rejected and generic open quantity checks; FILLED completeness and terminal transition reconciliation remain open.
+
+- [x] FILLED completeness and conservative cached terminal-status immutability enforced; corrections require independent reconciliation, not silent cache rewriting.

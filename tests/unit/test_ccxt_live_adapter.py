@@ -296,7 +296,7 @@ class TestFillDetection:
     def test_terminal_order_fill_is_retried_after_callback_failure(self):
         adapter, exchange = adapter_with()
         order = asyncio.run(adapter.place_order(request()))
-        exchange.order_state["x1"].update({"status": "closed", "filled": 0.001, "average": 44000.5})
+        exchange.order_state["x1"].update({"status": "canceled", "filled": 0.001, "average": 44000.5})
 
         def fail(_fill):
             raise RuntimeError("journal unavailable")
@@ -334,7 +334,7 @@ class TestFillDetection:
             return await original(order_id, symbol, params)
 
         exchange.fetch_order = flaky  # type: ignore[method-assign]
-        exchange.order_state["x2"].update({"status": "closed", "filled": 0.001, "average": 44000.0})
+        exchange.order_state["x2"].update({"status": "canceled", "filled": 0.001, "average": 44000.0})
         fills: list[Any] = []
         adapter.on_fill = fills.append
         asyncio.run(adapter.drain_pending())
@@ -617,10 +617,11 @@ def test_direct_venue_entry_rechecks_strategy_size():
     store.close()
 
 
-@pytest.mark.parametrize("status", ["closed", "partially_filled"])
+@pytest.mark.parametrize("status", ["closed", "canceled", "partially_filled"])
 def test_placement_immediate_fill_is_emitted_exactly_once(status):
     adapter, exchange = adapter_with()
     original = exchange.create_order
+    req = request(qty=Decimal("0.001")) if status == "closed" else request()
 
     async def filled_on_create(*args, **kwargs):
         raw = await original(*args, **kwargs)
@@ -630,12 +631,12 @@ def test_placement_immediate_fill_is_emitted_exactly_once(status):
     exchange.create_order = filled_on_create
     fills: list[Any] = []
     adapter.on_fill = fills.append
-    order = asyncio.run(adapter.place_order(request()))
+    order = asyncio.run(adapter.place_order(req))
     assert len(fills) == 1 and fills[0].qty == Decimal("0.001")
     assert adapter.seen_fills[order.client_order_id] == Decimal("0.001")
     asyncio.run(adapter.drain_pending())
     assert len(fills) == 1
-    assert asyncio.run(adapter.place_order(request())) is order
+    assert asyncio.run(adapter.place_order(req)) is order
     assert len([c for c in exchange.calls if c[0] == "create_order"]) == 1
 
 
@@ -645,7 +646,7 @@ def test_immediate_terminal_fill_callback_failure_can_be_retried():
 
     async def filled_on_create(*args, **kwargs):
         raw = await original(*args, **kwargs)
-        exchange.order_state["x1"].update({"status": "closed", "filled": 0.001, "average": 44000.5})
+        exchange.order_state["x1"].update({"status": "canceled", "filled": 0.001, "average": 44000.5})
         return raw | exchange.order_state["x1"]
 
     exchange.create_order = filled_on_create
@@ -680,7 +681,7 @@ def test_partial_fill_uses_incremental_notional_and_preserves_watermark_on_failu
     adapter.on_fill = fills.append
     exchange.order_state['x1'].update(status='partially_filled', filled='0.001', average='100')
     asyncio.run(adapter.drain_pending())
-    exchange.order_state['x1'].update(status='closed', filled='0.003', average='120')
+    exchange.order_state['x1'].update(status='canceled', filled='0.003', average='120')
 
     def fail(_fill):
         raise RuntimeError('journal failed')
@@ -704,7 +705,7 @@ def test_invalid_cumulative_fill_is_not_booked(quantity, average):
     asyncio.run(adapter.place_order(request()))
     fills: list[Any] = []
     adapter.on_fill = fills.append
-    exchange.order_state['x1'].update(status='closed', filled=quantity, average=average)
+    exchange.order_state['x1'].update(status='canceled', filled=quantity, average=average)
     with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
         asyncio.run(adapter.drain_pending())
     assert not fills
@@ -721,7 +722,7 @@ def test_regressing_partial_fill_state_does_not_advance_watermarks(quantity, ave
     adapter.on_fill = fills.append
     exchange.order_state['x1'].update(status='partially_filled', filled='0.001', average='100')
     asyncio.run(adapter.drain_pending())
-    exchange.order_state['x1'].update(status='closed', filled=quantity, average=average)
+    exchange.order_state['x1'].update(status='canceled', filled=quantity, average=average)
     with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
         asyncio.run(adapter.drain_pending())
     assert len(fills) == 1
@@ -736,7 +737,7 @@ def test_malformed_poll_preserves_order_and_blocks_entries(filled, average):
     order = asyncio.run(adapter.place_order(request()))
     fills: list[Any] = []
     adapter.on_fill = fills.append
-    exchange.order_state['x1'].update(status='closed', filled=filled, average=average)
+    exchange.order_state['x1'].update(status='canceled', filled=filled, average=average)
     with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
         asyncio.run(adapter.drain_pending())
     assert order.status.is_open
@@ -744,7 +745,7 @@ def test_malformed_poll_preserves_order_and_blocks_entries(filled, average):
     assert not fills
     assert adapter.killswitch is not None
     assert not adapter.killswitch.can_open_entries()
-    exchange.order_state['x1'].update(status='closed', filled='0.001', average='100')
+    exchange.order_state['x1'].update(status='canceled', filled='0.001', average='100')
     asyncio.run(adapter.drain_pending())
     assert len(fills) == 1
     assert not adapter.killswitch.can_open_entries(), 'a good response cannot clear the hold'
@@ -782,7 +783,7 @@ def test_malformed_create_response_retains_identity_without_resubmission(payload
     assert adapter.killswitch is not None
     assert not adapter.killswitch.can_open_entries()
     if payload is not None:
-        exchange.order_state['x1'].update(status='closed', filled='0.001', average='100')
+        exchange.order_state['x1'].update(status='canceled', filled='0.001', average='100')
         asyncio.run(adapter.drain_pending())
         assert len(fills) == 1
         assert not adapter.killswitch.can_open_entries()
@@ -1405,3 +1406,40 @@ def test_generic_ccxt_open_with_partial_quantity_preserves_partial_economics():
     observed = asyncio.run(adapter.get_order(order.client_order_id))
     assert observed.status is OrderStatus.PARTIALLY_FILLED
     assert observed.filled_qty == Decimal('0.001')
+
+
+@pytest.mark.parametrize('filled', ['0', '0.001'])
+def test_closed_order_with_incomplete_quantity_is_not_accepted_as_filled(filled):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status='closed', filled=filled,
+                                      average='100' if Decimal(filled) else None)
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert order.status is OrderStatus.SUBMITTED
+    assert order.filled_qty == 0
+    assert adapter.killswitch.store.has_execution_observation_fault()
+
+
+@pytest.mark.parametrize('status', ['canceled', 'expired'])
+def test_terminal_partial_is_not_misrepresented_as_full_fill(status):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status=status, filled='0.001', average='100')
+    observed = asyncio.run(adapter.get_order(order.client_order_id))
+    assert observed.status is (OrderStatus.CANCELED if status == 'canceled' else OrderStatus.EXPIRED)
+    assert observed.filled_qty == Decimal('0.001')
+
+
+@pytest.mark.parametrize('next_status', ['open', 'expired'])
+def test_terminal_status_change_is_held_instead_of_silently_reopening_or_reclassifying(next_status):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status='canceled', filled='0', average=None)
+    asyncio.run(adapter.get_order(order.client_order_id))
+    exchange.order_state['x1']['status'] = next_status
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert order.status is OrderStatus.CANCELED
+    assert order.filled_qty == 0
+    assert not adapter.killswitch.can_open_entries()
