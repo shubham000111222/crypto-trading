@@ -174,3 +174,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Reconstruct exact economic asset movements from retained UID/mode-scoped private trades, including base/third-currency commission and cross-index consistency; explicit missing-baseline/delta diagnostics.
 - [ ] Verify opening balances, complete order/transfer/conversion coverage and integrate with crash-atomic accounting; cash-flow reconstruction alone is not authoritative current cash or release approval.
+
+- [x] Discover unknown active/terminal Binance spot orders per configured symbol through bounded private allOrders pagination, including explicit resume cursor and no historical client-ID merging.
+- [ ] Prove multi-symbol/retention coverage, collect trades for required terminal orders and cover transfers/conversions; order discovery alone is not full account-history reconciliation.

@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1896 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1915 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -438,3 +438,6 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 
 - [x] Exact economic base/quote/fee-currency cash-flow reconstruction with scoped dedup/conflict refusal; explicit baseline diagnostics and read-only retained-cashflows CLI.
 - [ ] Verified opening baseline/complete account activity and transactional applied position/cash/risk state are still required for recovery authority.
+
+- [x] Private active/terminal order discovery with explicit inclusive orderId pagination, stable UID and bounded refusal; read-only order-history CLI.
+- [ ] Establish all-symbol/history retention coverage and collect each required order's authoritative trades/external activity before global reconciliation.

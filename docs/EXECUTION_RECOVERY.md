@@ -98,3 +98,16 @@ This command reads a single bounded read-only SQLite snapshot of UID-bound retai
 BUY adds executed base and subtracts authoritative quoteQty; SELL does the opposite. Commissions are subtracted in their actual asset (including base or third-currency fees), never guessed/converted to quote. Economic IDs and complete repeated orders deduplicate; conflicting orders or cross-order ID reuse refuse. Histories cannot mix UID or selected mode. Output includes asset_movements and commissions, not strategy PnL or starting/current balances. Bounds:10000 input orders,10000 unique trades,20000 validated input trade occurrences,16MiB per retained table snapshot.
 
 The Python compare_movements helper accepts explicit opening/closing totals, flags missing assets (never assumes zero), negative projected holdings and unexplained differences. Caller-supplied opening inventory is not authenticated baseline evidence. Neither matching movements nor retained terminal histories establish account-wide order coverage, transfer/conversion coverage, historical completeness, mode/environment attestation or crash-safe applied accounting. Every result denies history_complete/safe_to_apply/safe_to_clear_hold. No fill replay, cash overwrite, reserve/risk update or hold release occurs.
+
+## Private order-history discovery
+
+```powershell
+python -m tradebot order-history --mode testnet --symbol BTC/USDT
+python -m tradebot order-history --mode testnet --symbol BTC/USDT --from-order-id 123456
+```
+
+This read-only command uses Binance private allOrders for one configured spot symbol. It starts explicitly at inclusive orderId=0 (or an explicitly reported resume cursor), advances through strictly increasing exchange order IDs, and includes active/filled/canceled/rejected/expired orders. It does not merge by client ID: client IDs can be reused historically. Query contract: [Binance All orders](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#all-orders-user_data).
+
+Limits are10000 rows/11 requests including an empty completion page,10 seconds per endpoint request,60 seconds overall. UID is checked before/after collection. Unknown/malformed statuses, inconsistent quantities or timestamps, negative historical quote totals (Binance's unavailable-data signal), cursor regression/duplicates, oversized pages, transport failures or budget exhaustion refuse rather than return a partial successful discovery. Observed rows include created/updated timestamps, side, status and cumulative quantities.
+
+Endpoint-contract completion is not global history completeness. The exchange may not retain old orders; the caller may start after earlier activity; other symbols, transfers/conversions, live order changes and trade evidence still require coverage. No local DB state or holds are changed, orders are not canceled, and no discovered trade is applied. Single-symbol discovery does not automatically fetch/retain each terminal order's private trades. history_complete/atomic_snapshot/safe_to_apply/safe_to_clear_hold remain false.

@@ -405,21 +405,26 @@ def cmd_retained_cashflows(args: argparse.Namespace) -> int:
 
 
 def cmd_order_evidence(args: argparse.Namespace) -> int:
-    """Query private terminal-order trades without changing local accounting or holds."""
+    """Query private order evidence/discovery without changing accounting or holds."""
     from .data.hub import MarketData
     from .execution.adapters.ccxt_live import CcxtLiveAdapter
     from .execution.order_reconciliation import reconcile_terminal_order
 
     cfg = _config(args)
     if cfg.mode not in (Mode.LIVE, Mode.TESTNET) or args.symbol not in cfg.symbol_names():
-        print("order-evidence requires live/testnet mode and a configured symbol", file=sys.stderr)
+        print("private order queries require live/testnet mode and a configured symbol", file=sys.stderr)
         return 2
 
     async def collect() -> dict[str, Any]:
         adapter = CcxtLiveAdapter(cfg, MarketData(cfg.symbol_names()), Clock(), testnet=cfg.mode is Mode.TESTNET)
         try:
             await adapter.connect()
-            report = await reconcile_terminal_order(adapter.exchange, args.symbol, args.order_id)
+            if getattr(args, "discover_history", False):
+                from .execution.order_history import discover_orders
+
+                report = await discover_orders(adapter.exchange, symbol=args.symbol, from_order_id=args.from_order_id)
+            else:
+                report = await reconcile_terminal_order(adapter.exchange, args.symbol, args.order_id)
             report["mode"] = cfg.mode.value
             report["observed_at"] = iso(Clock().now())
             return report
@@ -429,7 +434,7 @@ def cmd_order_evidence(args: argparse.Namespace) -> int:
     try:
         result = asyncio.run(collect())
     except Exception:  # noqa: BLE001 - never expose credentials/raw private responses
-        print("terminal order evidence unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        print("private order evidence unavailable or inconsistent; holds unchanged", file=sys.stderr)
         return 1
     _print(result)
     return 0
@@ -1144,6 +1149,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     cashflows = sub.add_parser("retained-cashflows", help="read-only asset movements from UID-bound evidence; not complete accounting")
     cashflows.add_argument("--account-uid", required=True)
+
+    order_history = sub.add_parser("order-history", help="bounded private Binance spot order discovery (read-only)")
+    order_history.add_argument("--symbol", required=True)
+    order_history.add_argument("--from-order-id", default="0")
+    order_history.set_defaults(discover_history=True)
 
     order_evidence = sub.add_parser("order-evidence", help="private Binance terminal-order/trade evidence (no replay/reset)")
     order_evidence.add_argument("--symbol", required=True)
@@ -3105,6 +3115,7 @@ def main(argv: list[str] | None = None) -> int:
         "live-check": cmd_live_check,
         "venue-observe": cmd_venue_observe,
         "order-evidence": cmd_order_evidence,
+        "order-history": cmd_order_evidence,
         "retained-cashflows": cmd_retained_cashflows,
         "venue-inventory": cmd_venue_inventory,
         "pending-submissions": cmd_pending_submissions,
