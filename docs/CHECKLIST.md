@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1700 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1708 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -400,3 +400,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Refuse off-grid protective trigger prices instead of implicit rounding; STOP_MARKET/STOP_LIMIT coverage. Engine quantized protection planning remains open.
 
 - [x] Enforce valid finite min/max quantity and refuse out-of-bounds rounded venue requests without clamping. Market metadata provenance/dust handling remains open.
+
+- [x] Load supplied venue maximum quantity and preserve explicit zero maker/taker fee metadata; reject invalid bounds/fees. Missing-field defaults remain unverified.

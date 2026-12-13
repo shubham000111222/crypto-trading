@@ -134,14 +134,31 @@ class CcxtLiveAdapter(ExchangeAdapter):
             precision = market.get("precision") or {}
             amount_min = (limits.get("amount") or {}).get("min") or 0
             cost_min = (limits.get("cost") or {}).get("min") or 0
+            maximum_raw = (limits.get("amount") or {}).get("max")
+            if isinstance(maximum_raw, bool):
+                raise ValueError("invalid venue maximum quantity")
+            maximum = D(str(maximum_raw)) if maximum_raw is not None else D("1000000")
+            if not maximum.is_finite() or maximum <= ZERO:
+                raise ValueError("invalid venue maximum quantity")
+
+            def fee_rate(metadata: dict[str, Any], name: str, fallback: Decimal) -> Decimal:
+                raw = metadata.get(name)
+                if isinstance(raw, bool):
+                    raise ValueError("invalid venue fee rate")
+                value = D(str(raw)) if raw is not None else fallback
+                if not value.is_finite() or not ZERO <= value < 1:
+                    raise ValueError("invalid venue fee rate")
+                return value
+
             self.rules[symbol] = MarketRules(
                 symbol=symbol,
                 tick_size=_precision_to_step(precision.get("price"), D("0.01")),
                 lot_step=_precision_to_step(precision.get("amount"), D("0.0001")),
                 min_qty=D(repr(amount_min)) if amount_min else D("0.0001"),
                 min_notional=D(repr(cost_min)) if cost_min else D("5"),
-                maker_fee=D(repr(market.get("maker") or self.cfg.settings.live_fees.maker)),
-                taker_fee=D(repr(market.get("taker") or self.cfg.settings.live_fees.taker)),
+                max_qty=maximum,
+                maker_fee=fee_rate(market, "maker", self.cfg.settings.live_fees.maker),
+                taker_fee=fee_rate(market, "taker", self.cfg.settings.live_fees.taker),
             )
 
     async def verify_permissions(self, require_ip_whitelist: bool = True) -> dict[str, Any]:

@@ -1060,3 +1060,35 @@ def test_venue_quantity_bounds_refuse_without_clamping_or_submission(bounds, mon
         asyncio.run(adapter.place_order(request()))
     assert exchange.created == []
     assert not adapter.killswitch.store.has_pending_submission()
+
+
+def test_market_rules_load_maximum_and_preserve_explicit_zero_fees():
+    from copy import deepcopy
+
+    adapter, exchange = adapter_with()
+    exchange.markets = deepcopy(exchange.markets)
+    exchange.markets[SYMBOL]['limits']['amount']['max'] = '0.002'
+    exchange.markets[SYMBOL].update(maker=0, taker=0)
+    asyncio.run(adapter._load_rules())
+    rules = adapter.get_market_rules(SYMBOL)
+    assert rules.max_qty == Decimal('0.002')
+    assert rules.maker_fee == rules.taker_fee == 0
+    with pytest.raises(PermanentExchangeError, match='quantity.*bounds'):
+        asyncio.run(adapter.place_order(request()))
+    assert exchange.created == []
+
+
+@pytest.mark.parametrize('field,value', [('max', True), ('max', 'NaN'), ('max', 0),
+                                        ('maker', True), ('maker', '-0.01'), ('taker', 'Infinity'),
+                                        ('taker', 1)])
+def test_invalid_maximum_or_fee_metadata_refuses_rule_reload(field, value):
+    from copy import deepcopy
+
+    adapter, exchange = adapter_with()
+    exchange.markets = deepcopy(exchange.markets)
+    if field == 'max':
+        exchange.markets[SYMBOL]['limits']['amount']['max'] = value
+    else:
+        exchange.markets[SYMBOL][field] = value
+    with pytest.raises(ValueError, match='invalid venue'):
+        asyncio.run(adapter._load_rules())
