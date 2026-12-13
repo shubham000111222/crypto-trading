@@ -144,6 +144,13 @@ class Ledger:
         if pos is None and plan is None:
             # validate before touching cash: a half-applied fill corrupts the ledger
             raise ValueError(f"entry fill for {fill.symbol}/{fill.strategy} without an EntryPlan")
+        if pos is None and (not isinstance(plan, EntryPlan) or plan.symbol != fill.symbol or plan.strategy != fill.strategy
+                    or any(not isinstance(v, Decimal) or not v.is_finite() or v <= ZERO
+                           for v in (plan.stop, plan.target))
+                    or plan.stop >= plan.target
+                    or not isinstance(plan.atr, Decimal) or not plan.atr.is_finite() or plan.atr < ZERO
+                    or type(plan.bars_held) is not int or plan.bars_held < 0):
+            raise ValueError("invalid ledger entry plan")
         notional = fill.price * fill.qty
         self.cash -= notional + fill.fee
         self.fees_paid += fill.fee
