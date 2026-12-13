@@ -990,7 +990,14 @@ class Engine:
         if self.adapter.mode is Mode.PAPER:
             return
         try:
+            self.store.require_open_position_identity(pos)
+        except Exception:  # noqa: BLE001 - stale objects must not place protection on a new lifecycle
+            self.killswitch.latch_local_entry_hold()
+            raise
+        try:
+            intent = self.store.next_exit_intent()
             request = OrderRequest(
+                tag=f"protection:{intent}",
                 symbol=pos.symbol,
                 side=Side.SELL,
                 qty=pos.qty,
@@ -1000,6 +1007,9 @@ class Engine:
                 reduce_only=True,
                 reason="protective stop",
             )
+            # Callback may happen within placement; bind before the network call.
+            assert pos.persisted_id is not None  # validated above
+            self.store.bind_exit_position(request.client_order_id, pos.persisted_id, pos.symbol, pos.strategy)
             order = await self.adapter.place_order(request)
             pos.stop_order_id = order.client_order_id
             self.store.upsert_order(order)

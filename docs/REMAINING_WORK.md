@@ -128,3 +128,6 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 - [x] Exit binding creation now transactional/insert-only with lifecycle verification; protective and legacy orders, restart-safe client sequencing and durable fill replay remain open.
 
 - [x] Persist exit-intent namespace/counter for ordinary restart/concurrent-manager client-ID separation. Backup rollback/fork reconciliation, protection coverage and durable replay remain open.
+
+- [x] Bind newly created protective stops before placement and refuse stale lifecycle.
+- [ ] Reconcile/replace existing protection with confirmed cancellation/final fills and correct remaining quantity; repeated ensure must not leave duplicate outstanding stops.

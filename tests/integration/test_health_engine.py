@@ -616,3 +616,59 @@ async def test_late_bound_exit_fill_cannot_reduce_replacement_position(engine, m
     assert current.qty == Decimal('1')
     assert not engine.killswitch.can_open_entries()
     assert engine.store.kv_get('exit_position:old-exit') is not None
+
+
+async def test_protection_has_distinct_durable_bound_intent_before_placement(engine):
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+    engine.store.save_position(pos)
+    requests = []
+
+    async def place(request):
+        binding = engine.store.kv_get('exit_position:' + request.client_order_id)
+        assert binding['position_id'] == pos.persisted_id
+        requests.append(request)
+        return SimpleNamespace(client_order_id=request.client_order_id)
+
+    original = engine.adapter
+    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place)
+    # Isolate order serialization from placement ordering; this is not a venue test.
+    from unittest.mock import patch
+
+    try:
+        with patch.object(engine.store, 'upsert_order'):
+            await engine._ensure_protection(pos)
+            await engine._ensure_protection(pos)
+        assert len(requests) == 2
+        assert requests[0].client_order_id != requests[1].client_order_id
+        assert all(request.reduce_only for request in requests)
+    finally:
+        engine.adapter = original
+
+
+async def test_stale_protection_refuses_before_venue_placement(engine):
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START,
+                   persisted_id=99999)
+
+    async def forbidden(request):
+        pytest.fail('stale protection reached venue')
+
+    original = engine.adapter
+    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=forbidden)
+    try:
+        with pytest.raises(ValueError, match='identity'):
+            await engine._ensure_protection(pos)
+        assert not engine.killswitch.can_open_entries()
+    finally:
+        engine.adapter = original

@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1562 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1564 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -348,3 +348,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Atomic insert-only exit binding with same-transaction open lifecycle check; concurrent two-store claim test proves one winner. Network/fill atomicity remains open.
 
 - [x] Durable namespaced exit sequence replaces process-local counter; concurrent allocation/restart/corruption tests. Restored DB forks and economic-intent recovery remain open.
+
+- [x] New protective stops get persisted lifecycle validation, durable intent IDs and pre-placement position bindings. Prior-protection reconciliation/quantity and legacy coverage remain open.
