@@ -698,5 +698,35 @@ async def test_unconfirmed_protection_cancel_never_submits_exit(engine, monkeypa
         await engine._exit_position(pos, 'test')
     assert pos.stop_order_id == 'existing-stop'
     assert engine.store.open_positions()[0].stop_order_id == 'existing-stop'
+    assert engine.store.has_execution_observation_fault()
+    from tradebot.risk.killswitch import KillSwitch
+
+    restarted_switch = KillSwitch(engine.store, mode=Mode.PAPER, kill_file=None)
+    assert not restarted_switch.can_open_entries()
     assert not engine.killswitch.can_open_entries()
+    assert engine._exiting == {}
+
+
+async def test_failed_cancel_fault_persistence_keeps_local_hold(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START,
+                   stop_order_id='existing-stop')
+    engine.store.save_position(pos)
+
+    async def cancel(*args):
+        return False
+
+    def fail(*args):
+        raise OSError('fault persistence unavailable')
+
+    monkeypatch.setattr(engine.adapter, 'cancel_order', cancel)
+    monkeypatch.setattr(engine.store, 'latch_execution_observation_fault', fail)
+    with pytest.raises(OSError, match='persistence unavailable'):
+        await engine._exit_position(pos, 'test')
+    assert not engine.killswitch.can_open_entries()
+    assert pos.stop_order_id == 'existing-stop'
     assert engine._exiting == {}

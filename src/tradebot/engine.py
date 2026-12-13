@@ -997,6 +997,7 @@ class Engine:
         if pos.stop_order_id:
             # Never stack protection on an unreconciled existing venue order.
             self.killswitch.latch_local_entry_hold()
+            self.store.latch_execution_observation_fault(pos.stop_order_id)
             raise ValueError("existing protection requires reconciliation before replacement")
         try:
             intent = self.store.next_exit_intent()
@@ -1127,6 +1128,10 @@ class Engine:
             except Exception:
                 self.killswitch.latch_local_entry_hold()
                 self._exiting.pop(key, None)
+                # Persist after the local latch so write failure cannot leave this
+                # process permissive. Retain even after a successful cancel followed
+                # by ambiguous post-cancel state/persistence.
+                self.store.latch_execution_observation_fault(pos.stop_order_id or "post_cancel_uncertainty")
                 raise
         label = reason if fraction >= 1 else f"partial ({reason})"
         order = await self.om.submit_exit(

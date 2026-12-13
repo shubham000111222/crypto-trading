@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1568 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1569 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -352,3 +352,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] New protective stops get persisted lifecycle validation, durable intent IDs and pre-placement position bindings. Prior-protection reconciliation/quantity and legacy coverage remain open.
 
 - [x] Refuse repeated protection until reconciled; exit SELL requires exact confirmed cancellation and post-cancel lifecycle/quantity recheck. Automated replacement and durable cancellation recovery remain open.
+
+- [x] Protection replacement/cancellation uncertainty persists observation fault after local latch; fresh-switch and persistence-failure refusal tests. Pre-cancel crash journal remains open.
