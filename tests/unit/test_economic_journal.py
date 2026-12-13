@@ -171,3 +171,59 @@ def test_legacy_retained_evidence_gets_journal_on_explicit_reretention():
     assert result['new_order'] is False
     assert result['journal_new_trades'] == 1
     assert store.count_events('execution_evidence_retained') == 1
+
+
+def test_replay_rebuilds_multiasset_movements_and_stable_digest_after_restart(tmp_path):
+    from tradebot.execution.economic_journal import replay_journal
+
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    journal_executions(store, [evidence(), evidence('SELL', fee_asset='BTC', oid='43', tid='100')])
+    first = replay_journal(path, mode='testnet', account_uid='12345')
+    assert {k: Decimal(v) for k, v in first['asset_movements'].items()} == {
+        'BTC': Decimal('-.01'), 'BNB': Decimal('-.01'), 'USDT': Decimal(0)}
+    assert first['local_consistency_checked'] is True
+    assert first['history_complete'] is first['safe_to_clear_hold'] is first['live_ledger_applied'] is False
+    store.close()
+    assert replay_journal(path, mode='testnet', account_uid='12345') == first
+    assert replay_journal(path, mode='live', account_uid='12345')['trade_count'] == 0
+    assert replay_journal(path, mode='testnet', account_uid='67890')['digest'] != first['digest']
+
+
+@pytest.mark.parametrize('fault', ['delta', 'identity', 'json', 'side', 'fee', 'extra'])
+def test_replay_refuses_corrupt_payload_or_projection_without_modification(tmp_path, fault):
+    from tradebot.execution.economic_journal import replay_journal
+
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    journal_executions(store, [evidence()])
+    with store.transaction() as conn:
+        if fault == 'delta':
+            conn.execute("UPDATE economic_journal SET movements='{}'")
+        elif fault == 'identity':
+            conn.execute("UPDATE economic_journal SET trade_id='123'")
+        elif fault == 'json':
+            conn.execute("UPDATE economic_journal SET payload='invalid'")
+        else:
+            payload = json.loads(
+                conn.execute('SELECT payload FROM economic_journal').fetchone()[0])
+            if fault == 'side':
+                payload['side'] = 'bad'
+            elif fault == 'fee':
+                payload['trade']['commission'] = '-1'
+            else:
+                payload['authority'] = True
+            conn.execute('UPDATE economic_journal SET payload=?', (json.dumps(payload),))
+    before = [tuple(row) for row in rows(store)]
+    with pytest.raises(ReconciliationError):
+        replay_journal(path, mode='testnet', account_uid='12345')
+    assert [tuple(row) for row in rows(store)] == before
+
+
+def test_replay_missing_database_does_not_create_it(tmp_path):
+    from tradebot.execution.economic_journal import replay_journal
+
+    path = tmp_path / 'missing.db'
+    with pytest.raises(ReconciliationError):
+        replay_journal(path, mode='testnet', account_uid='12345')
+    assert not path.exists()

@@ -443,6 +443,20 @@ def cmd_scan_receipt(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_journal_replay(args: argparse.Namespace) -> int:
+    """Read-only relative asset projection; never clears holds or applies fills."""
+    from .execution.economic_journal import replay_journal
+
+    cfg = _config(args)
+    try:
+        result = replay_journal(Path(cfg.settings.db_path), mode=cfg.mode.value, account_uid=args.account_uid)
+    except Exception:  # noqa: BLE001 - avoid raw private payloads in diagnostics
+        print("journal replay unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
 def cmd_retained_cashflows(args: argparse.Namespace) -> int:
     """Reconstruct retained economic movements without touching accounting state."""
     from .execution.cashflow import retained_movements
@@ -1202,6 +1216,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     receipt = sub.add_parser("scan-receipt", help="read-only local scan receipt integrity check; not recovery approval")
     receipt.add_argument("--digest", required=True)
+
+    journal = sub.add_parser("journal-replay", help="read-only shadow asset projection and consistency digest; no live application/release")
+    journal.add_argument("--account-uid", required=True)
 
     cashflows = sub.add_parser("retained-cashflows", help="read-only asset movements from UID-bound evidence; not complete accounting")
     cashflows.add_argument("--account-uid", required=True)
@@ -3180,6 +3197,7 @@ def main(argv: list[str] | None = None) -> int:
         "order-evidence": cmd_order_evidence,
         "order-history": cmd_order_evidence,
         "retained-cashflows": cmd_retained_cashflows,
+        "journal-replay": cmd_journal_replay,
         "scan-receipt": cmd_scan_receipt,
         "venue-inventory": cmd_venue_inventory,
         "reconciliation-scan": cmd_venue_inventory,

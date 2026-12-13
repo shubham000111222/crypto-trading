@@ -222,3 +222,11 @@ This library is intentionally not invoked by the live engine: evidence strings a
 ### Evidence retention integration
 
 Both single-report and batch retention now journal the canonical exact-asset trade movements inside the evidence transaction, including UID bindings and audit. A conflicting journal identity refuses and rolls back all new evidence/audit writes. Audit failure after shadow insertion rolls it back. Explicit re-retention of legacy evidence can populate absent shadow rows; no unattended migration or authority upgrade occurs. The retention mode argument scopes reports without explicit mode, after existing mode-mismatch checks. This remains a locally scoped observation, not independent venue environment authentication. Existing CLI evidence-retention paths inherit this shadow write but still never apply live positions/risk or clear holds. Previous warnings that the journal is not invoked by the live engine remain true: only explicit evidence retention now invokes it, not normal engine fill application.
+
+### Read-only journal replay
+
+```powershell
+python -m tradebot journal-replay --mode testnet --account-uid 12345
+```
+
+Use the actual configured private account UID, not the example. Rebuilds relative asset/commission totals from one read-only journal snapshot, revalidates canonical trade identity and saved movement vectors, refuses invalid/oversized state and emits a scope-bound deterministic digest. Limit10000 trades/16MiB stored payload+vectors. No migration, fill/position/risk mutation, opening-balance adoption or hold release. Empty scope is an empty projection, not proof of no trading. The digest certifies no provenance: consistent malicious rewrites/deletions, incomplete history, missing transfers and backup rollback remain outside this local check. Synthetic one-trade containers used internally validate row schema only and never claim complete order history.

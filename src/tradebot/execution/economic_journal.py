@@ -9,6 +9,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from decimal import Decimal, localcontext
+from pathlib import Path
 from typing import Any
 
 from ..core.store import Store
@@ -60,3 +61,83 @@ def _journal_executions(conn: sqlite3.Connection, reports: list[dict[str, Any]])
         added += 1
     return {'new_trades': added, 'duplicate_trades': len(pending) - added,
             'live_ledger_applied': False, 'safe_to_clear_hold': False, 'history_complete': False}
+
+
+def replay_journal(path: Path | str, *, mode: str, account_uid: str) -> dict[str, Any]:
+    """Read-only bounded snapshot; rebuild economics rather than trust saved deltas.
+
+    This is a relative movement projection, never an opening/closing balance proof.
+    The digest is reproducible local consistency metadata, not a signature.
+    """
+    import hashlib
+
+    from .evidence_registry import _identity
+
+    if mode not in {'live', 'testnet'}:
+        raise ReconciliationError('explicit live/testnet mode required')
+    uid = _identity(account_uid)
+    if uid == '0':
+        raise ReconciliationError('positive private account UID required')
+    try:
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+    except sqlite3.Error as exc:
+        raise ReconciliationError('journal snapshot unavailable') from exc
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute('PRAGMA query_only=ON')
+        conn.execute('BEGIN')
+        scope = ('binance', mode, uid)
+        size = conn.execute('SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB)) + '
+                            'length(CAST(movements AS BLOB))),0) FROM economic_journal '
+                            'WHERE venue=? AND mode=? AND account_uid=?', scope).fetchone()
+        if size[0] > 10000 or size[1] > 16 * 1024 * 1024:
+            raise ReconciliationError('journal replay exceeds snapshot budget')
+        rows = conn.execute('SELECT symbol,trade_id,payload,movements FROM economic_journal '
+                            'WHERE venue=? AND mode=? AND account_uid=? ORDER BY symbol,trade_id', scope).fetchall()
+        totals: dict[str, Decimal] = defaultdict(Decimal)
+        fees: dict[str, Decimal] = defaultdict(Decimal)
+        digest = hashlib.sha256()
+        digest.update(json.dumps(scope, separators=(',', ':')).encode())
+        with localcontext() as ctx:
+            ctx.prec = 420
+            for row in rows:
+                payload = json.loads(row['payload'])
+                if not isinstance(payload, dict) or set(payload) != {'trade', 'side', 'client_order_id'}:
+                    raise ReconciliationError('invalid journal payload shape')
+                trade = payload['trade']
+                if not isinstance(trade, dict):
+                    raise ReconciliationError('invalid journal trade')
+                # Reuse canonical evidence validation without inventing complete
+                # terminal history: this synthetic container validates ONE trade.
+                order = {'order_id': trade.get('order_id'), 'symbol': row['symbol'],
+                         'client_order_id': payload['client_order_id'], 'status': 'FILLED',
+                         'side': payload['side'], 'qty': trade.get('qty'), 'filled_qty': trade.get('qty'),
+                         'quote_qty': trade.get('quote_qty')}
+                _, validated = _canonical({'order': order, 'trades': [trade], 'totals_match': True,
+                                            'safe_to_replay': False, 'safe_to_clear_hold': False,
+                                            'account_reconciled': False})
+                if validated[0] != trade or trade['trade_id'] != row['trade_id']:
+                    raise ReconciliationError('journal identity or canonical representation mismatch')
+                base, quote = row['symbol'].split('/')
+                sign = Decimal(1) if payload['side'] == 'BUY' else Decimal(-1)
+                movements: dict[str, Decimal] = defaultdict(Decimal)
+                movements[base] += sign * Decimal(trade['qty'])
+                movements[quote] -= sign * Decimal(trade['quote_qty'])
+                movements[trade['commission_asset']] -= Decimal(trade['commission'])
+                expected = json.dumps({asset: str(value) for asset, value in sorted(movements.items())}, sort_keys=True)
+                if expected != row['movements']:
+                    raise ReconciliationError('saved journal movements disagree with trade economics')
+                for asset, value in movements.items():
+                    totals[asset] += value
+                fees[trade['commission_asset']] += Decimal(trade['commission'])
+                digest.update(json.dumps([row['symbol'], row['trade_id'], payload, expected],
+                                         sort_keys=True, separators=(',', ':')).encode())
+        return {'venue': 'binance', 'mode': mode, 'account_uid': uid, 'trade_count': len(rows),
+                'asset_movements': {asset: str(value) for asset, value in sorted(totals.items())},
+                'commissions': {asset: str(value) for asset, value in sorted(fees.items())},
+                'digest': digest.hexdigest(), 'local_consistency_checked': True,
+                'history_complete': False, 'live_ledger_applied': False, 'safe_to_clear_hold': False}
+    except (ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as exc:
+        raise ReconciliationError('journal replay refused invalid or unavailable state') from exc
+    finally:
+        conn.close()

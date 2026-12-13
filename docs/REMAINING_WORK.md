@@ -225,3 +225,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Explicit order amount/remaining metadata must match cached quantity and quantity minus cumulative fills, including canceled partials and immediate submission responses.
 
 - [x] Single/batch terminal evidence retention journals exact shadow trade movements in the same transaction as evidence, UID binding and audit; any conflict/audit failure rolls back all new state.
+
+- [x] Bounded read-only journal-replay rebuilds relative asset movements from validated payloads, checks saved vectors and emits a scope-bound local digest; no live application/release.
