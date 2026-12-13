@@ -206,3 +206,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] FILLED completeness and conservative cached terminal-status immutability enforced; corrections require independent reconciliation, not silent cache rewriting.
 
 - [x] Scalar order-fee representability checks; actual multi-asset commission application and authoritative callback fees remain unfinished (modeled callback fees unchanged).
+
+- [x] Detect observed fee corrections after delivered quantity via callback-accepted fee watermark; authoritative fee application/durable economic replay remains unfinished.

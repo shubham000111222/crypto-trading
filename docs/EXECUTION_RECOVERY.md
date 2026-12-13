@@ -182,3 +182,7 @@ CCXT closed/FILLED requires full submitted quantity. Explicit partial requires0<
 ## Scalar order-fee representability
 
 Order observation fee objects require explicit finite nonnegative cost. Positive fees require the configured quote currency; positive base/third-asset/unknown currency and nonempty fees arrays refuse with an observation hold. Decreasing observed cumulative fee also refuses. This deliberately rejects redundant singleton arrays until their equivalence can be proved, rather than inventing conversions or silently losing fee assets. Missing fee objects remain unknown, and fill callbacks still charge modeled taker fees; storing a quote scalar is not actual economic fee application. Private terminal trades preserve actual commission assets separately, but integrating those with atomic applied accounting is unfinished.
+
+### Fee correction watermark
+
+Scalar cumulative fee observed at successful fill callback acceptance is retained in the adapter's process-local quantity/notional watermark set. A later same-positive-quantity changed fee refuses before cache mutation or direct emission; callback failure does not advance that fee watermark. This detects observed corrections, not actual fee accounting: emitted fees remain modeled, absent fee is not proven zero, terminal orders are not continuously polled, and process-local watermarks are not durable economic trade identities. Recovery must inspect private trades rather than fabricate a zero-quantity adjustment or clear a hold.

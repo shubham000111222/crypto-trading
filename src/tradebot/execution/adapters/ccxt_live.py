@@ -115,6 +115,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
         self.orders: dict[str, Order] = {}
         self.seen_fills: dict[str, Decimal] = {}
         self.seen_fill_notional: dict[str, Decimal] = {}
+        self.seen_fill_fee: dict[str, Decimal] = {}
         self.on_fill: Any = None
         self.quote = config.settings.quote_currency
         self._key_permissions: dict[str, Any] | None = None
@@ -622,6 +623,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
                     raise ValueError("unrepresentable or unknown fee currency")
                 if fee < order.fee:
                     raise ValueError("cumulative fee decreased; independent reconciliation required")
+            if (filled > ZERO and filled == self.seen_fills.get(order.client_order_id, ZERO)
+                    and fee != self.seen_fill_fee.get(order.client_order_id, ZERO)):
+                raise ValueError("corrected cumulative fee requires reconciliation")
             if not average.is_finite() or average < 0 or (filled > 0 and average <= 0):
                 raise ValueError("invalid cumulative average")
             if (filled > ZERO and filled == self.seen_fills.get(order.client_order_id, ZERO)
@@ -708,6 +712,8 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 if (not average.is_finite() or average <= ZERO
                         or quantity * average != self.seen_fill_notional.get(cid, ZERO)):
                     invalid("unchanged quantity has corrected or invalid cumulative notional")
+                if fresh.fee != self.seen_fill_fee.get(cid, ZERO):
+                    invalid("unchanged quantity has corrected cumulative fee")
             return
         average = fresh.avg_fill_price
         if not average.is_finite() or average <= 0:
@@ -737,6 +743,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
             self.on_fill(fill)
             self.seen_fills[cid] = quantity
             self.seen_fill_notional[cid] = notional
+            self.seen_fill_fee[cid] = fresh.fee
 
     # --- helpers ----------------------------------------------------------
     def _translate(self, exc: Exception) -> Exception:

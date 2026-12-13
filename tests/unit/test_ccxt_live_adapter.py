@@ -1479,3 +1479,56 @@ def test_multi_fee_response_requires_private_trade_reconciliation():
         asyncio.run(adapter.get_order(order.client_order_id))
     assert order.fee == 0
     assert adapter.killswitch.store.has_execution_observation_fault()
+
+
+def test_same_quantity_fee_increase_after_callback_refuses_before_cached_mutation():
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    fills = []
+    adapter.on_fill = fills.append
+    exchange.order_state['x1'].update(status='partially_filled', filled='0.001', average='100',
+                                     fee={'cost': '0.01', 'currency': 'USDT'})
+    asyncio.run(adapter.drain_pending())
+    assert adapter.seen_fill_fee[order.client_order_id] == Decimal('0.01')
+    exchange.order_state['x1']['fee']['cost'] = '0.02'
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+        asyncio.run(adapter.get_order(order.client_order_id))
+    assert order.fee == Decimal('0.01')
+    assert adapter.seen_fills[order.client_order_id] == Decimal('0.001')
+    assert len(fills) == 1
+    assert not adapter.killswitch.can_open_entries()
+
+
+def test_cached_same_quantity_fee_change_cannot_bypass_emitter_validation():
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    fills = []
+    adapter.on_fill = fills.append
+    exchange.order_state['x1'].update(status='canceled', filled='0.001', average='100')
+    asyncio.run(adapter.drain_pending())
+    order.fee = Decimal('0.01')
+    with pytest.raises(PermanentExchangeError, match='corrected cumulative fee'):
+        adapter._emit_observed_fill(order.client_order_id, order)
+    assert len(fills) == 1
+    assert adapter.seen_fill_fee[order.client_order_id] == 0
+    assert adapter.killswitch.store.has_execution_observation_fault()
+
+
+def test_failed_callback_does_not_advance_fee_observation_watermark():
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status='partially_filled', filled='0.001', average='100',
+                                     fee={'cost': '0.01', 'currency': 'USDT'})
+
+    def fail(fill):
+        raise OSError('journal failed')
+
+    adapter.on_fill = fail
+    with pytest.raises(OSError, match='journal failed'):
+        asyncio.run(adapter.drain_pending())
+    assert order.client_order_id not in adapter.seen_fill_fee
+    fills = []
+    adapter.on_fill = fills.append
+    asyncio.run(adapter.drain_pending())
+    assert adapter.seen_fill_fee[order.client_order_id] == Decimal('0.01')
+    assert len(fills) == 1
