@@ -983,6 +983,18 @@ class Store:
     def has_pending_fill(self) -> bool:
         return bool(self._query("SELECT 1 FROM kv WHERE key GLOB 'fill_pending:*' LIMIT 1"))
 
+    def require_pending_fill(self, identifier: str, fill: Fill) -> None:
+        """Pre-mutation callback check; final add_fill still checks transactionally."""
+        if (not isinstance(identifier, str) or len(identifier) != 32
+                or any(c not in "0123456789abcdef" for c in identifier)):
+            raise ValueError("invalid pending fill id")
+        rows = self._query("SELECT value FROM kv WHERE key=?", ("fill_pending:" + identifier,))
+        try:
+            if not rows or json.loads(rows[0]["value"]) != self._pending_fill_payload(fill):
+                raise ValueError("pending fill missing or changed")
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("invalid pending fill record") from exc
+
     def add_fill(self, fill: Fill, *, pending_id: str | None = None) -> None:
         with self.transaction() as conn:
             if pending_id is not None:

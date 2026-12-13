@@ -896,6 +896,11 @@ class Engine:
             except Exception:  # noqa: BLE001 - uncertain identity must not mutate the ledger
                 self.killswitch.latch_local_entry_hold()
                 raise
+        try:
+            self.store.require_pending_fill(pending_id, fill)
+        except Exception:  # noqa: BLE001 - never mutate accounting for an unverified callback
+            self.killswitch.latch_local_entry_hold()
+            raise
         order = self.om.adapter_orders().get(fill.order_id)
         if order is not None:
             self.store.upsert_order(order)

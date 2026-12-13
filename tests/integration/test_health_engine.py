@@ -836,3 +836,29 @@ async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(e
         assert not engine.killswitch.can_open_entries()
     finally:
         engine.adapter = original
+
+
+@pytest.mark.parametrize('journal', ['missing', 'changed', 'corrupt'])
+async def test_unverified_pending_fill_never_reaches_ledger(engine, monkeypatch, journal):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+
+    fill = Fill(order_id='entry', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+                price=Decimal('100'), qty=Decimal('1'), fee=Decimal('0'), ts=START)
+    identifier = 'a' * 32
+    if journal == 'changed':
+        identifier = engine.store.journal_pending_fill(replace(fill, qty=Decimal('2')))
+    elif journal == 'corrupt':
+        engine.store.kv_set('fill_pending:' + identifier, 'not a callback payload')
+
+    def forbidden(*args):
+        pytest.fail('unverified callback reached ledger mutation')
+
+    monkeypatch.setattr(engine.ledger, 'on_fill', forbidden)
+    cash = engine.ledger.cash
+    with pytest.raises(ValueError, match='pending fill'):
+        await engine._on_fill(fill, pending_id=identifier)
+    assert engine.ledger.cash == cash
+    assert not engine.killswitch.can_open_entries()
