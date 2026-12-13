@@ -18,9 +18,10 @@ class ReconciliationError(ValueError):
 
 
 def _identifier(raw: Any) -> str:
-    if isinstance(raw, bool) or not isinstance(raw, (str, int)) or not str(raw).isdigit():
+    if (isinstance(raw, bool) or not isinstance(raw, (str, int)) or not str(raw).isascii()
+            or not str(raw).isdigit() or len(str(raw)) > 40):
         raise ReconciliationError("invalid exchange numeric identity")
-    return str(raw)
+    return str(int(raw))
 
 
 async def reconcile_terminal_order(exchange: Any, symbol: str, order_id: str) -> dict[str, Any]:
@@ -46,6 +47,17 @@ async def reconcile_terminal_order(exchange: Any, symbol: str, order_id: str) ->
         if not callable(method):
             raise ReconciliationError("required private endpoint unavailable")
         return await asyncio.wait_for(method(arguments), timeout=10)
+
+    async def account_uid() -> str:
+        raw = await query("private_get_account", {})
+        if not isinstance(raw, dict) or raw.get("accountType") != "SPOT":
+            raise ReconciliationError("private spot account identity unavailable")
+        uid = _identifier(raw.get("uid"))
+        if uid == "0":
+            raise ReconciliationError("private account UID unavailable")
+        return uid
+
+    uid_before = await account_uid()
 
     def order(raw: Any) -> dict[str, Any]:
         if (not isinstance(raw, dict) or raw.get("symbol") != venue_symbol
@@ -92,6 +104,10 @@ async def reconcile_terminal_order(exchange: Any, symbol: str, order_id: str) ->
     after = order(await query("private_get_order", params))
     if before != after or total_qty != Decimal(after["filled_qty"]) or total_quote != Decimal(after["quote_qty"]):
         raise ReconciliationError("order changed or execution totals do not reconcile")
+    uid_after = await account_uid()
+    if uid_before != uid_after:
+        raise ReconciliationError("private account changed during evidence collection")
     return {"scope": "single terminal Binance spot order", "order": after, "trades": trades,
+            "account_uid": uid_before, "account_identity_source": "binance_private_account",
             "totals_match": True, "safe_to_replay": False, "safe_to_clear_hold": False,
             "account_reconciled": False}

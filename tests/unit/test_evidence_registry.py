@@ -11,7 +11,7 @@ from tradebot.execution.order_reconciliation import ReconciliationError
 
 
 def report():
-    return {'totals_match': True, 'safe_to_replay': False, 'safe_to_clear_hold': False,
+    return {'account_uid': '12345', 'account_identity_source': 'binance_private_account', 'totals_match': True, 'safe_to_replay': False, 'safe_to_clear_hold': False,
             'account_reconciled': False,
             'order': {'order_id': '42', 'symbol': 'BTC/USDT', 'client_order_id': 'tb-42',
                       'status': 'FILLED', 'side': 'SELL', 'qty': '1', 'filled_qty': '1', 'quote_qty': '10'},
@@ -145,7 +145,9 @@ def test_accounts_and_modes_are_separate_namespaces(tmp_path):
     store = Store(tmp_path / 'state.sqlite')
     try:
         for mode, scope in [('live', 'a'), ('testnet', 'a'), ('testnet', 'b')]:
-            retain_execution_evidence(store, report(), mode=mode, account_scope=scope)
+            raw = report()
+            raw['account_uid'] = '67890' if scope == 'b' else '12345'
+            retain_execution_evidence(store, raw, mode=mode, account_scope=scope)
         assert count(store, 'recovery_trade_evidence') == 3
     finally:
         store.close()
@@ -169,5 +171,68 @@ def test_untrusted_report_cannot_bypass_validation(tmp_path, fault):
         with pytest.raises(ValueError):
             retain(store, raw)
         assert count(store, 'recovery_trade_evidence') == 0
+    finally:
+        store.close()
+
+
+def test_different_aliases_for_same_uid_cannot_duplicate_or_evade_conflicts(tmp_path):
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        retain(store)
+        second = retain_execution_evidence(store, report(), mode='testnet', account_scope='alias-b')
+        assert second['new_order'] is False
+        assert count(store, 'recovery_trade_evidence') == 1
+        conflict = report()
+        conflict['trades'][0]['commission'] = '.02'
+        with pytest.raises(ReconciliationError, match='conflicting'):
+            retain_execution_evidence(store, conflict, mode='testnet', account_scope='alias-c')
+        assert count(store, 'recovery_account_bindings') == 2  # failed alias-c binding rolled back
+    finally:
+        store.close()
+
+
+def test_restart_rejects_reuse_of_account_label_for_other_uid(tmp_path):
+    path = tmp_path / 'state.sqlite'
+    store = Store(path)
+    retain(store)
+    store.close()
+    store = Store(path)
+    try:
+        switched = report()
+        switched['account_uid'] = '67890'
+        with pytest.raises(ReconciliationError, match='different private UID'):
+            retain(store, switched)
+        assert count(store, 'recovery_trade_evidence') == 1
+        assert len(store.events(kinds=['recovery_account_bound'])) == 1
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('uid,source', [(None, 'binance_private_account'), ('0', 'binance_private_account'),
+                                      ('12345', 'operator-label'), (True, 'binance_private_account')])
+def test_report_without_private_uid_source_cannot_enter_registry(tmp_path, uid, source):
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        raw = report()
+        raw.update(account_uid=uid, account_identity_source=source)
+        with pytest.raises(ReconciliationError):
+            retain(store, raw)
+        assert count(store, 'recovery_account_bindings') == 0
+        assert count(store, 'recovery_trade_evidence') == 0
+    finally:
+        store.close()
+
+
+def test_legacy_unbound_evidence_is_not_silently_adopted(tmp_path):
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        with store.transaction() as conn:
+            conn.execute('INSERT INTO recovery_order_evidence VALUES (?,?,?,?,?,?)',
+                         ('binance', 'testnet', 'account-a', 'BTC/USDT', '42', 'legacy-unbound'))
+        retain(store)
+        assert count(store, 'recovery_order_evidence') == 2
+        legacy = store._query("SELECT payload FROM recovery_order_evidence WHERE account_scope='account-a'")
+        assert legacy[0]['payload'] == 'legacy-unbound'
+        assert count(store, 'fills') == 0
     finally:
         store.close()

@@ -1255,7 +1255,8 @@ def test_terminal_inspection_retains_evidence_once_and_latches_on_conflict(monke
     from copy import deepcopy
 
     adapter, _ = adapter_with()
-    report = {'totals_match': True, 'safe_to_replay': False, 'safe_to_clear_hold': False,
+    report = {'account_uid': '12345', 'account_identity_source': 'binance_private_account',
+              'totals_match': True, 'safe_to_replay': False, 'safe_to_clear_hold': False,
               'account_reconciled': False,
               'order': {'order_id': '42', 'symbol': SYMBOL, 'client_order_id': 'tb-42',
                         'status': 'CANCELED', 'side': 'SELL', 'qty': '1', 'filled_qty': '0', 'quote_qty': '0'},

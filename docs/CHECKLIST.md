@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1798 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1810 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -422,3 +422,6 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 
 - [x] Immutable economic evidence registry: explicit scoped IDs, revalidation, restart/concurrent deduplication, conflict refusal and transactional batch+audit rollback.
 - [ ] Connect economic IDs to crash-atomic accounting application; registry remains evidence-only, not replay authority.
+
+- [x] Bind recovery account labels immutably to private SPOT UID, bracket evidence queries with stable UID, deduplicate aliases by UID and isolate legacy unbound evidence.
+- [ ] Independently verify endpoint/environment provenance and live/testnet behavior; UID binding is not global account reconciliation or signed replay authority.

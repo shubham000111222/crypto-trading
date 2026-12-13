@@ -84,6 +84,7 @@ def terminal_venue():
     trade = {'symbol': 'BTCUSDT', 'orderId': 42, 'id': 99, 'isBuyer': False,
              'qty': '1', 'quoteQty': '10', 'price': '10', 'commission': '.01',
              'commissionAsset': 'BNB', 'time': 10000}
+    exchange.private_get_account = AsyncMock(return_value={'uid': 12345, 'accountType': 'SPOT'})
     exchange.private_get_order = AsyncMock(return_value=order)
     exchange.private_get_mytrades = AsyncMock(return_value=[trade])
     return exchange
@@ -143,3 +144,24 @@ async def test_market_specific_lot_filter_is_not_replaced_by_limit_lot_grid(qty)
     with pytest.raises(MarketFilterError, match='market lot'):
         await check_market_notional(exchange, 'BTC/USDT', Decimal(qty), lambda: 10000)
     exchange.public_get_avgprice.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('account', [{'accountType': 'SPOT'}, {'uid': True, 'accountType': 'SPOT'},
+                                     {'uid': '0', 'accountType': 'SPOT'},
+                                     {'uid': '12345', 'accountType': 'MARGIN'}])
+async def test_private_account_identity_is_required_before_order_queries(account):
+    exchange = terminal_venue()
+    exchange.private_get_account.return_value = account
+    with pytest.raises(ReconciliationError):
+        await reconcile_terminal_order(exchange, 'BTC/USDT', '42')
+    exchange.private_get_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_account_switch_during_collection_refuses_even_when_order_totals_match():
+    exchange = terminal_venue()
+    exchange.private_get_account.side_effect = [
+        {'uid': 12345, 'accountType': 'SPOT'}, {'uid': 67890, 'accountType': 'SPOT'}]
+    with pytest.raises(ReconciliationError, match='account changed'):
+        await reconcile_terminal_order(exchange, 'BTC/USDT', '42')

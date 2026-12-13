@@ -98,6 +98,13 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, updated_at);
 
 -- Private recovery evidence is intentionally separate from applied accounting fills.
+CREATE TABLE IF NOT EXISTS recovery_account_bindings (
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_scope TEXT NOT NULL,
+    account_uid TEXT NOT NULL,
+    PRIMARY KEY (venue, mode, account_scope)
+);
 CREATE TABLE IF NOT EXISTS recovery_order_evidence (
     venue TEXT NOT NULL,
     mode TEXT NOT NULL,

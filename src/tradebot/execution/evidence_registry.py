@@ -1,7 +1,7 @@
 """Transactional immutable economic-trade evidence, never applied accounting.
 
 An explicit operator-supplied account scope prevents accidental mode/account mixing;
-it is a local namespace, NOT authenticated account identity or recovery authority.
+it is bound to the private endpoint UID, not itself recovery authority.
 """
 from __future__ import annotations
 
@@ -98,7 +98,13 @@ def retain_execution_evidence(store: Store, report: dict[str, Any], *, mode: str
             or not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', account_scope)):
         raise ReconciliationError('explicit nonsecret account scope and live/testnet mode required')
     order, trades = _canonical(report)
-    scope = ('binance', mode, account_scope, order['symbol'])
+    if report.get('account_identity_source') != 'binance_private_account':
+        raise ReconciliationError('private account identity source required')
+    uid = _identity(report.get('account_uid'))
+    if uid == '0':
+        raise ReconciliationError('private account UID required')
+    # Colon cannot occur in legacy operator scopes; old unbound evidence is not adopted.
+    scope = ('binance', mode, 'uid:' + uid, order['symbol'])
     def encode(value: Any) -> str:
         return json.dumps(value, sort_keys=True, separators=(',', ':'))
 
@@ -106,6 +112,17 @@ def retain_execution_evidence(store: Store, report: dict[str, Any], *, mode: str
     result = {'retained_trades': len(trades), 'new_order': False, 'safe_to_replay': False,
               'safe_to_clear_hold': False, 'account_reconciled': False}
     with store.transaction() as conn:
+        binding = conn.execute(
+            'SELECT account_uid FROM recovery_account_bindings WHERE venue=? AND mode=? AND account_scope=?',
+            ('binance', mode, account_scope),
+        ).fetchone()
+        if binding is not None and binding['account_uid'] != uid:
+            raise ReconciliationError('account scope already bound to a different private UID')
+        if binding is None:
+            conn.execute('INSERT INTO recovery_account_bindings VALUES (?,?,?,?)',
+                         ('binance', mode, account_scope, uid))
+            store.log_event('recovery_account_bound', {'venue': 'binance', 'mode': mode,
+                            'account_scope': account_scope, 'account_uid': uid}, actor='recovery')
         row = conn.execute(
             'SELECT payload FROM recovery_order_evidence WHERE venue=? AND mode=? AND account_scope=? AND symbol=? AND order_id=?',
             (*scope, order['order_id']),
@@ -130,7 +147,7 @@ def retain_execution_evidence(store: Store, report: dict[str, Any], *, mode: str
             conn.execute('INSERT INTO recovery_order_evidence VALUES (?,?,?,?,?,?)',
                          (*scope, order['order_id'], payload))
             store.log_event('execution_evidence_retained', {'venue': 'binance', 'mode': mode,
-                            'account_scope': account_scope, 'symbol': order['symbol'],
+                            'account_scope': account_scope, 'account_uid': uid, 'symbol': order['symbol'],
                             'order_id': order['order_id'], 'trade_count': len(trades),
                             'safe_to_replay': False}, actor='recovery')
             result['new_order'] = True
