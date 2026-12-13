@@ -26,6 +26,7 @@ Full criteria and honest limits: [TIMEMACHINE_PLAN.md](TIMEMACHINE_PLAN.md).
 - [ ] Retrieve authoritative venue trade identities, fees/currencies and pagination; detect missing/duplicate/late/corrected trades and cumulative-average rounding.
 - [x] Bind saved/loaded Position objects to existing SQLite row identity; stale updates/reinsertion and bound same-timestamp ABA closes refuse without destructive migration.
 - [ ] Complete identity propagation through all ledger/fill/symbol-only mutation paths; remove legacy unbound identity ambiguity and establish cross-database/venue identity migration.
+- [x] Transactional shadow economic journal keyed by venue/environment/UID/symbol/trade ID, actual-asset commission movements, conflict rollback and process-exit/reopen retry tests. Not yet wired to position/risk/live ledger or release.
 - [ ] Make fill application replayable and idempotent with durable transaction boundaries covering position/risk/fill state; rebuild in-memory ledger safely after crashes.
 - [ ] Independently reconcile complete venue balances, cash, open orders, fills and protective orders against the local ledger with explicit coverage/freshness provenance. Diagnostic comparisons are not verification.
 - [ ] Build authenticated, evidence-bound recovery/replay/release for pending fills, observation faults, incident-history holds, strategy disables and size reductions. Invalid/missing evidence must refuse release.

@@ -176,6 +176,18 @@ CREATE TABLE IF NOT EXISTS equity (
 );
 CREATE INDEX IF NOT EXISTS idx_equity_ts ON equity(ts);
 
+-- Shadow economic journal: never a live-ledger or hold-release authority.
+CREATE TABLE IF NOT EXISTS economic_journal (
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_uid TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    trade_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    movements TEXT NOT NULL,
+    PRIMARY KEY (venue, mode, account_uid, symbol, trade_id)
+);
+
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
