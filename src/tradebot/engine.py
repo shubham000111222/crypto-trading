@@ -872,6 +872,22 @@ class Engine:
         key = (fill.symbol, fill.strategy)
         pos_before = self.ledger.get(fill.symbol, fill.strategy)
         qty_before = pos_before.qty if pos_before else ZERO
+        if fill.side is Side.SELL:
+            try:
+                binding = self.store.kv_get("exit_position:" + fill.order_id)
+                if binding is not None and (
+                    not isinstance(binding, dict)
+                    or set(binding) != {"position_id", "symbol", "strategy"}
+                    or type(binding.get("position_id")) is not int
+                    or binding["position_id"] <= 0
+                    or pos_before is None
+                    or binding["position_id"] != pos_before.persisted_id
+                    or binding["symbol"] != fill.symbol or binding["strategy"] != fill.strategy
+                ):
+                    raise ValueError("exit fill position binding mismatch")
+            except Exception:  # noqa: BLE001 - preserve unresolved fill, never guess its lifecycle
+                self.killswitch.latch_local_entry_hold()
+                raise
         if pos_before is not None:
             try:
                 self.store.require_open_position_identity(pos_before)
@@ -1087,6 +1103,7 @@ class Engine:
             strategy=pos.strategy,
             reason=label,
             order_type=OrderType.MARKET,
+            position_id=pos.persisted_id,
         )
         self.stats.orders += 1
         if order is None:

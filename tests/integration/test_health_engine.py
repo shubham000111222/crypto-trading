@@ -590,3 +590,29 @@ async def test_invalid_exit_fraction_refused_before_venue_work(engine, fraction)
     with pytest.raises(ValueError, match='exit fraction'):
         await engine._exit_position(pos, 'test', fraction=fraction)
     assert engine._exiting == {}
+
+
+async def test_late_bound_exit_fill_cannot_reduce_replacement_position(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Position, Side
+
+    current = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                       stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+    engine.store.save_position(current)
+    engine.store.kv_set('exit_position:old-exit', {
+        'position_id': current.persisted_id + 100, 'symbol': current.symbol, 'strategy': current.strategy,
+    })
+    monkeypatch.setattr(engine.ledger, 'get', lambda *args: current)
+
+    def forbidden(*args):
+        pytest.fail('late fill reached ledger mutation')
+
+    monkeypatch.setattr(engine.ledger, 'on_fill', forbidden)
+    fill = Fill(order_id='old-exit', symbol=current.symbol, strategy=current.strategy, side=Side.SELL,
+                price=Decimal('100'), qty=Decimal('1'), fee=Decimal('0'), ts=START)
+    with pytest.raises(ValueError, match='binding mismatch'):
+        await engine._on_fill(fill, pending_id='unresolved')
+    assert current.qty == Decimal('1')
+    assert not engine.killswitch.can_open_entries()
+    assert engine.store.kv_get('exit_position:old-exit') is not None

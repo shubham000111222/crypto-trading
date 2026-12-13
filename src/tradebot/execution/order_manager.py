@@ -181,8 +181,11 @@ class OrderManager:
         order_type: OrderType = OrderType.MARKET,
         price: Decimal | None = None,
         signal_id: str = "",
+        position_id: int | None = None,
     ) -> Order | None:
         """Exits use market orders by default: getting out beats getting a good price."""
+        if position_id is not None and (type(position_id) is not int or position_id <= 0):
+            raise ValueError("invalid exit position identity")
         rules = self.adapter.get_market_rules(symbol)
         self._exit_seq += 1
         request = OrderRequest(
@@ -197,6 +200,13 @@ class OrderManager:
             reduce_only=True,
             reason=reason[:200],
         )
+        if position_id is not None:
+            # Persist before _place: paper fills may callback during placement.
+            if self.store.kv_get("exit_position:" + request.client_order_id) is not None:
+                raise ValueError("exit client identity already bound; refusing reuse")
+            self.store.kv_set("exit_position:" + request.client_order_id, {
+                "position_id": position_id, "symbol": symbol, "strategy": strategy,
+            })
         return await self._place(request)
 
     # --- core placement with retries -------------------------------------
