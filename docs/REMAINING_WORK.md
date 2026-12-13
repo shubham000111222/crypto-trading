@@ -136,3 +136,6 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 
 - [x] Durable pre-cancel attempt marker and attempt-scoped normal completion; crash evidence blocks restart entries.
 - [ ] Bind cancellation completion to independent venue evidence and cover post-cancel/pre-exit crash window with authenticated recovery.
+
+- [x] Retain cancellation attempt across post-cancel/pre-exit gap until replacement submission returns an order.
+- [ ] Validate returned exit-order status/identity and independently reconcile fills before treating exposure as resolved; no automatic recovery approval.

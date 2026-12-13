@@ -730,3 +730,41 @@ async def test_failed_cancel_fault_persistence_keeps_local_hold(engine, monkeypa
     assert not engine.killswitch.can_open_entries()
     assert pos.stop_order_id == 'existing-stop'
     assert engine._exiting == {}
+
+
+@pytest.mark.parametrize('outcome', ['rejected', 'exception', 'accepted'])
+async def test_cancel_journal_is_retained_until_exit_submission_returns_order(engine, monkeypatch, outcome):
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START,
+                   stop_order_id='existing-stop')
+    engine.store.save_position(pos)
+    engine.ledger.positions[(pos.symbol, pos.strategy)] = pos
+
+    async def cancel(*args):
+        assert engine.store.has_pending_cancellation()
+        return True
+
+    async def submit(**kwargs):
+        assert engine.store.has_pending_cancellation()
+        assert not engine.killswitch.can_open_entries()
+        if outcome == 'exception':
+            raise OSError('submission interrupted')
+        return SimpleNamespace(client_order_id='accepted-exit') if outcome == 'accepted' else None
+
+    monkeypatch.setattr(engine.adapter, 'cancel_order', cancel)
+    monkeypatch.setattr(engine.om, 'submit_exit', submit)
+    if outcome == 'exception':
+        with pytest.raises(OSError, match='interrupted'):
+            await engine._exit_position(pos, 'test')
+    else:
+        await engine._exit_position(pos, 'test')
+    assert engine.store.has_pending_cancellation() is (outcome != 'accepted')
+    if outcome != 'accepted':
+        assert not engine.killswitch.can_open_entries()
+        assert engine._exiting == {}
+    assert engine.store.open_positions()[0].stop_order_id is None

@@ -1108,6 +1108,7 @@ class Engine:
         if qty <= 0:
             self._exiting.pop(key, None)
             return
+        cancellation: str | None = None
         if pos.stop_order_id:
             try:
                 assert pos.persisted_id is not None
@@ -1127,7 +1128,6 @@ class Engine:
                 )
                 if qty <= 0:
                     raise ValueError("no remaining quantity after protective cancellation")
-                self.store.complete_protective_cancellation(cancellation)
             except Exception:
                 self.killswitch.latch_local_entry_hold()
                 self._exiting.pop(key, None)
@@ -1137,18 +1137,28 @@ class Engine:
                 self.store.latch_execution_observation_fault(pos.stop_order_id or "post_cancel_uncertainty")
                 raise
         label = reason if fraction >= 1 else f"partial ({reason})"
-        order = await self.om.submit_exit(
-            symbol=pos.symbol,
-            qty=qty,
-            strategy=pos.strategy,
-            reason=label,
-            order_type=OrderType.MARKET,
-            position_id=pos.persisted_id,
-        )
-        self.stats.orders += 1
-        if order is None:
+        try:
+            order = await self.om.submit_exit(
+                symbol=pos.symbol,
+                qty=qty,
+                strategy=pos.strategy,
+                reason=label,
+                order_type=OrderType.MARKET,
+                position_id=pos.persisted_id,
+            )
+            self.stats.orders += 1
+            if order is None:
+                self._exiting.pop(key, None)
+                if cancellation is not None:
+                    self.killswitch.latch_local_entry_hold()
+                return
+            if cancellation is not None:
+                self.store.complete_protective_cancellation(cancellation)
+        except Exception:
             self._exiting.pop(key, None)
-            return
+            if cancellation is not None:
+                self.killswitch.latch_local_entry_hold()
+            raise
         self._exit_attempts[key] = self.clock.now()
         self._log(
             "exit_submitted",
