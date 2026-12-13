@@ -1033,10 +1033,13 @@ class Store:
         payload = json.dumps(_position_payload(pos), default=str)
         with self.transaction() as conn:
             row = conn.execute(
-                "SELECT id,payload FROM positions WHERE symbol=? AND strategy=? AND closed_at IS NULL",
+                "SELECT id,opened_at,payload FROM positions WHERE symbol=? AND strategy=? AND closed_at IS NULL",
                 (pos.symbol, pos.strategy),
             ).fetchone()
             if row:
+                if (row["opened_at"] != iso(pos.opened_at)
+                        or (pos.persisted_id is not None and pos.persisted_id != row["id"])):
+                    raise ValueError("position identity missing or changed")
                 # A later fill or stale writer must not overwrite a tightened stop. Keep
                 # accounting updates, but restore any persisted stronger protection.
                 try:
@@ -1070,7 +1073,10 @@ class Store:
                     "UPDATE positions SET qty=?, avg_entry=?, realized_pnl=?, fees=?, payload=? WHERE id=?",
                     (to_str(pos.qty), to_str(pos.avg_entry), to_str(pos.realized_pnl), to_str(pos.fees), payload, row["id"]),
                 )
-                return int(row["id"])
+                pos.persisted_id = int(row["id"])
+                return pos.persisted_id
+            if pos.persisted_id is not None:
+                raise ValueError("persisted position missing or already closed")
             cur = conn.execute(
                 """INSERT INTO positions(symbol,strategy,opened_at,closed_at,qty,avg_entry,realized_pnl,fees,payload)
                    VALUES(?,?,?,NULL,?,?,?,?,?)""",
@@ -1085,7 +1091,8 @@ class Store:
                     payload,
                 ),
             )
-            return int(cur.lastrowid or 0)
+            pos.persisted_id = int(cur.lastrowid or 0)
+            return pos.persisted_id
 
     def tighten_trailing_stop(
         self, symbol: str, strategy: str, candidate: Decimal, *, ts: datetime | None = None,
@@ -1159,7 +1166,8 @@ class Store:
         cur = conn.execute(
             """UPDATE positions SET closed_at=?, exit_price=?, exit_reason=?, qty=?, realized_pnl=?,
                    fees=?, payload=?
-               WHERE symbol=? AND strategy=? AND opened_at=? AND closed_at IS NULL""",
+               WHERE symbol=? AND strategy=? AND opened_at=? AND closed_at IS NULL
+                 AND (? IS NULL OR id=?)""",
             (
                 iso(closed_at),
                 to_str(exit_price),
@@ -1171,6 +1179,8 @@ class Store:
                 pos.symbol,
                 pos.strategy,
                 iso(pos.opened_at),
+                pos.persisted_id,
+                pos.persisted_id,
             ),
         )
         return cur.rowcount
@@ -1641,6 +1651,7 @@ def _position_from_row(row: sqlite3.Row) -> Position:
     p = json.loads(row["payload"])
     trailing = p.get("trailing_stop")
     return Position(
+        persisted_id=int(row["id"]),
         symbol=p["symbol"],
         strategy=p["strategy"],
         qty=D(p["qty"]),

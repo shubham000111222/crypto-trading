@@ -461,6 +461,7 @@ class Position:
     risk_per_unit: Decimal = ZERO
     initial_qty: Decimal = ZERO
     highest_price: Decimal = ZERO
+    persisted_id: int | None = None  # local SQLite row identity, not a venue trade ID
 
     @property
     def notional(self) -> Decimal:

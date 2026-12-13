@@ -24,7 +24,8 @@ Full criteria and honest limits: [TIMEMACHINE_PLAN.md](TIMEMACHINE_PLAN.md).
 - [x] Persist CCXT pre-submission client identity fences and unresolved-submission holds; duplicate client identities are refused after adapter restart.
 - [ ] Reconcile ambiguous submissions with verified venue identities and authenticated recovery. The fence has no migration of earlier orders, request/quantity proof, automatic replay or release workflow.
 - [ ] Retrieve authoritative venue trade identities, fees/currencies and pagination; detect missing/duplicate/late/corrected trades and cumulative-average rounding.
-- [ ] Introduce stable position IDs; remove symbol/strategy/open-time identity ambiguity and migrate existing databases safely.
+- [x] Bind saved/loaded Position objects to existing SQLite row identity; stale updates/reinsertion and bound same-timestamp ABA closes refuse without destructive migration.
+- [ ] Complete identity propagation through all ledger/fill/symbol-only mutation paths; remove legacy unbound identity ambiguity and establish cross-database/venue identity migration.
 - [ ] Make fill application replayable and idempotent with durable transaction boundaries covering position/risk/fill state; rebuild in-memory ledger safely after crashes.
 - [ ] Independently reconcile complete venue balances, cash, open orders, fills and protective orders against the local ledger with explicit coverage/freshness provenance. Diagnostic comparisons are not verification.
 - [ ] Build authenticated, evidence-bound recovery/replay/release for pending fills, observation faults, incident-history holds, strategy disables and size reductions. Invalid/missing evidence must refuse release.

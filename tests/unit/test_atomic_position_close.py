@@ -97,3 +97,58 @@ def test_competing_closures_only_count_once(tmp_path):
     assert store.kv_get("consecutive_losses") == {"S1": 1}
     assert len(store.closed_positions()) == 1
     store.close()
+
+
+def test_position_row_identity_survives_reload_and_blocks_reinsertion():
+    store = Store(':memory:')
+    try:
+        pos = position()
+        identifier = store.save_position(pos)
+        assert pos.persisted_id == identifier
+        loaded = store.open_positions()[0]
+        assert loaded.persisted_id == identifier
+        loaded.qty = D('0')
+        close(store, loaded)
+        with pytest.raises(ValueError, match='already closed'):
+            store.save_position(loaded)
+        assert not store.open_positions()
+    finally:
+        store.close()
+
+
+def test_stale_position_cannot_update_reopened_symbol_strategy():
+    from dataclasses import replace
+
+    store = Store(':memory:')
+    try:
+        old = position()
+        store.save_position(old)
+        close(store, replace(old, qty=D('0')))
+        newer = replace(position(), opened_at=NOW + timedelta(hours=2))
+        store.save_position(newer)
+        before = store.open_positions()[0]
+        with pytest.raises(ValueError, match='identity'):
+            store.save_position(old)
+        assert store.open_positions()[0] == before
+    finally:
+        store.close()
+
+
+def test_bound_position_id_prevents_same_timestamp_aba_close():
+    from dataclasses import replace
+
+    store = Store(':memory:')
+    try:
+        old = position()
+        store.save_position(old)
+        close(store, replace(old, qty=D('0')))
+        newer = position()  # identical symbol/strategy/opened_at, distinct lifecycle
+        store.save_position(newer)
+        assert newer.persisted_id != old.persisted_id
+        with pytest.raises(ValueError, match='missing or changed'):
+            close(store, replace(old, qty=D('0')))
+        with pytest.raises(ValueError, match='identity'):
+            store.save_position(old)
+        assert store.open_positions()[0].persisted_id == newer.persisted_id
+    finally:
+        store.close()
