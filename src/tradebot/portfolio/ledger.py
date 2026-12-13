@@ -124,6 +124,15 @@ class Ledger:
     # --- fills ------------------------------------------------------------
     def on_fill(self, fill: Fill, plan: EntryPlan | None = None, mark_price: Decimal | None = None) -> ClosedTrade | None:
         """Apply a fill. Returns a ClosedTrade when the fill closes a position."""
+        if (not isinstance(fill, Fill) or not isinstance(fill.side, Side)
+                or not isinstance(fill.order_id, str) or not fill.order_id
+                or not isinstance(fill.symbol, str) or not fill.symbol
+                or not isinstance(fill.strategy, str) or not fill.strategy
+                or not isinstance(fill.ts, datetime) or fill.ts.tzinfo is None or fill.ts.utcoffset() is None
+                or any(not isinstance(v, Decimal) or not v.is_finite() or v <= ZERO
+                       for v in (fill.price, fill.qty))
+                or not isinstance(fill.fee, Decimal) or not fill.fee.is_finite() or fill.fee < ZERO):
+            raise ValueError("invalid ledger fill identity, timestamp or monetary values")
         if fill.side is Side.BUY:
             self._apply_buy(fill, plan)
             return None

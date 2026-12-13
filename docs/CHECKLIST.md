@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1585 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1616 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -366,3 +366,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Validate protective acknowledgement against request; ambiguous placement faults/propagates instead of blind flatten alongside unknown stop. Independent recovery and pre-placement journal remain open.
 
 - [x] Engine protection submission intent spans adapter call through local order/position persistence; ambiguous/save-failed placement remains pending. Last full1585/2 plus subsequently passing save-failure integration case.
+
+- [x] Ledger validates fill identities/aware timestamp/Side/positive finite Decimal price/quantity/nonnegative finite fee before mutation;30 adversarial BUY/SELL preservation cases.
