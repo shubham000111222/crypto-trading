@@ -17,6 +17,7 @@ Safety choices baked in here:
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn
 
@@ -211,6 +212,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 or (request.type in (OrderType.LIMIT, OrderType.STOP_LIMIT) and request.price is None)
                 or (request.type in (OrderType.STOP_MARKET, OrderType.STOP_LIMIT) and request.stop_price is None)):
             self._refuse_order(request, "invalid order monetary values or enum fields")
+        if any(value is not None and (not math.isfinite(float(value)) or float(value) <= 0)
+               for value in (request.qty, request.price, request.stop_price)):
+            self._refuse_order(request, "order values outside finite positive transport range")
         if type(request.reduce_only) is not bool:
             self._refuse_order(request, "reduce_only must be boolean")
         if request.reduce_only and request.side is not Side.SELL:
@@ -277,6 +281,10 @@ class CcxtLiveAdapter(ExchangeAdapter):
         if qty <= ZERO:
             self._refuse_order(request, "order quantity rounds to zero")
         price = round_price(request.price, rules.tick_size, request.side.value) if request.price else None
+        if (not math.isfinite(float(qty)) or float(qty) <= 0
+                or (price is not None and (not price.is_finite() or not math.isfinite(float(price))
+                                          or float(price) <= 0))):
+            self._refuse_order(request, "rounded order values outside finite positive transport range")
         params: dict[str, Any] = {
             "clientOrderId": request.client_order_id,
             "newClientOrderId": request.client_order_id,

@@ -1020,3 +1020,17 @@ def test_invalid_order_values_never_reach_exchange_or_submission_fence(change):
         asyncio.run(adapter.place_order(request(**change)))
     assert exchange.created == []
     assert not adapter.killswitch.store.has_pending_submission()
+
+
+@pytest.mark.parametrize('change', [
+    {'qty': Decimal('1e400')}, {'qty': Decimal('1e-400')},
+    {'price': Decimal('1e400')}, {'price': Decimal('1e-400')},
+    {'stop_price': Decimal('1e400')}, {'stop_price': Decimal('1e-400')},
+    {'price': Decimal('0.00000001')},
+])
+def test_decimal_transport_overflow_underflow_or_zero_rounded_price_is_refused(change):
+    adapter, exchange = adapter_with()
+    with pytest.raises(PermanentExchangeError, match='transport range'):
+        asyncio.run(adapter.place_order(request(**change)))
+    assert exchange.created == []
+    assert not adapter.killswitch.store.has_pending_submission()
