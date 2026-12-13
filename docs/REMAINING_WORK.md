@@ -171,3 +171,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Account/recovery-aware local comparison flags unbound/other UIDs and unresolved fill/claim/submission/cancel/incident/dust journals/observation fault without deleting them.
 - [ ] Full independent health/recovery approval must still cover process-local holds, strategy/ramp/incident policies and complete historical/crash-atomic accounting.
+
+- [x] Reconstruct exact economic asset movements from retained UID/mode-scoped private trades, including base/third-currency commission and cross-index consistency; explicit missing-baseline/delta diagnostics.
+- [ ] Verify opening balances, complete order/transfer/conversion coverage and integrate with crash-atomic accounting; cash-flow reconstruction alone is not authoritative current cash or release approval.

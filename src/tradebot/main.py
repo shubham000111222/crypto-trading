@@ -390,6 +390,20 @@ def cmd_venue_inventory(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_retained_cashflows(args: argparse.Namespace) -> int:
+    """Reconstruct retained economic movements without touching accounting state."""
+    from .execution.cashflow import retained_movements
+
+    cfg = _config(args)
+    try:
+        result = retained_movements(Path(cfg.settings.db_path), mode=cfg.mode.value, account_uid=args.account_uid)
+    except Exception:  # noqa: BLE001 - bounded diagnostic failure, no raw private payloads
+        print("retained cashflows unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
 def cmd_order_evidence(args: argparse.Namespace) -> int:
     """Query private terminal-order trades without changing local accounting or holds."""
     from .data.hub import MarketData
@@ -1127,6 +1141,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     venue_inventory = sub.add_parser("venue-inventory", help="private Binance spot balances/open orders (no reset authority)")
     venue_inventory.add_argument("--compare-local", action="store_true", help="diagnose local lifecycle/protection/cash differences")
+
+    cashflows = sub.add_parser("retained-cashflows", help="read-only asset movements from UID-bound evidence; not complete accounting")
+    cashflows.add_argument("--account-uid", required=True)
 
     order_evidence = sub.add_parser("order-evidence", help="private Binance terminal-order/trade evidence (no replay/reset)")
     order_evidence.add_argument("--symbol", required=True)
@@ -3088,6 +3105,7 @@ def main(argv: list[str] | None = None) -> int:
         "live-check": cmd_live_check,
         "venue-observe": cmd_venue_observe,
         "order-evidence": cmd_order_evidence,
+        "retained-cashflows": cmd_retained_cashflows,
         "venue-inventory": cmd_venue_inventory,
         "pending-submissions": cmd_pending_submissions,
         "pending-fills": cmd_pending_fills,

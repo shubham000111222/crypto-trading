@@ -86,3 +86,15 @@ Even no issues and matched_protection_count=position_count is **not verified pro
 ### Account identity and unresolved work in comparison
 
 The local comparison now requires a positive private account UID and reads matching-mode recovery-account bindings in the same SQLite read snapshot. Missing UID bindings and evidence for other account UIDs are explicit issues; labels or matching quantities are not account identity proof. No automatic adoption/binding occurs in this read-only path. The snapshot also counts pending fills, processing claims (including orphan claims), submissions, cancellations, kill-incident outbox entries and retained dust plans, and reports any execution-observation fault. Unknown local order statuses refuse rather than disappear from the open-order query. All markers/faults are retained unchanged; even matching protection cannot make these unresolved items disappear. This is not a complete health/reset gate: process-local holds, every strategy/ramp/incident policy and historical accounting provenance remain outside this diagnostic.
+
+## Retained economic cash-flow reconstruction
+
+```powershell
+python -m tradebot retained-cashflows --mode testnet --account-uid 12345
+```
+
+This command reads a single bounded read-only SQLite snapshot of UID-bound retained terminal-order evidence. It revalidates orders/trades and cross-checks the separate economic-trade index; missing/orphan/conflicting index entries refuse. It does not query the exchange, create a database, adopt legacy evidence or mutate accounting. Empty/unbound histories refuse instead of fabricating zero movements.
+
+BUY adds executed base and subtracts authoritative quoteQty; SELL does the opposite. Commissions are subtracted in their actual asset (including base or third-currency fees), never guessed/converted to quote. Economic IDs and complete repeated orders deduplicate; conflicting orders or cross-order ID reuse refuse. Histories cannot mix UID or selected mode. Output includes asset_movements and commissions, not strategy PnL or starting/current balances. Bounds:10000 input orders,10000 unique trades,20000 validated input trade occurrences,16MiB per retained table snapshot.
+
+The Python compare_movements helper accepts explicit opening/closing totals, flags missing assets (never assumes zero), negative projected holdings and unexplained differences. Caller-supplied opening inventory is not authenticated baseline evidence. Neither matching movements nor retained terminal histories establish account-wide order coverage, transfer/conversion coverage, historical completeness, mode/environment attestation or crash-safe applied accounting. Every result denies history_complete/safe_to_apply/safe_to_clear_hold. No fill replay, cash overwrite, reserve/risk update or hold release occurs.

@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1871 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1896 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -435,3 +435,6 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [ ] Crash-atomic current cash/fill/risk accounting and global history/provenance verification remain required before authoritative recovery.
 
 - [x] Include private UID binding and unresolved durable recovery markers/fault in the same read-only comparison snapshot; unknown local order statuses refuse.
+
+- [x] Exact economic base/quote/fee-currency cash-flow reconstruction with scoped dedup/conflict refusal; explicit baseline diagnostics and read-only retained-cashflows CLI.
+- [ ] Verified opening baseline/complete account activity and transactional applied position/cash/risk state are still required for recovery authority.

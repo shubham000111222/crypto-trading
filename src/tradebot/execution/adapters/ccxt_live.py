@@ -487,6 +487,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 raise PermanentExchangeError("durable reconciliation evidence store required")
             from ..evidence_registry import retain_execution_evidence
 
+            report["mode"] = self.mode.value
             report["retention"] = retain_execution_evidence(
                 self.killswitch.store, report, mode=self.mode.value, account_scope=account_scope
             )
