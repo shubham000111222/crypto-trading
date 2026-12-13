@@ -133,3 +133,6 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 - [ ] Reconcile/replace existing protection with confirmed cancellation/final fills and correct remaining quantity; repeated ensure must not leave duplicate outstanding stops.
 
 - [x] Stop blind protection stacking and unconfirmed cancel-then-SELL; recalculate exit quantity/check lifecycle after cancellation.
+
+- [x] Durable pre-cancel attempt marker and attempt-scoped normal completion; crash evidence blocks restart entries.
+- [ ] Bind cancellation completion to independent venue evidence and cover post-cancel/pre-exit crash window with authenticated recovery.

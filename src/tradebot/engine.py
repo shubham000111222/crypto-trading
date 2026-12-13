@@ -1110,6 +1110,8 @@ class Engine:
             return
         if pos.stop_order_id:
             try:
+                assert pos.persisted_id is not None
+                cancellation = self.store.begin_protective_cancellation(pos.stop_order_id, pos.persisted_id)
                 confirmed = await self.adapter.cancel_order(pos.stop_order_id, pos.symbol)
                 if confirmed is not True:
                     raise ValueError("protective cancellation unconfirmed; refusing exit sell")
@@ -1125,6 +1127,7 @@ class Engine:
                 )
                 if qty <= 0:
                     raise ValueError("no remaining quantity after protective cancellation")
+                self.store.complete_protective_cancellation(cancellation)
             except Exception:
                 self.killswitch.latch_local_entry_hold()
                 self._exiting.pop(key, None)
