@@ -994,6 +994,10 @@ class Engine:
         except Exception:  # noqa: BLE001 - stale objects must not place protection on a new lifecycle
             self.killswitch.latch_local_entry_hold()
             raise
+        if pos.stop_order_id:
+            # Never stack protection on an unreconciled existing venue order.
+            self.killswitch.latch_local_entry_hold()
+            raise ValueError("existing protection requires reconciliation before replacement")
         try:
             intent = self.store.next_exit_intent()
             request = OrderRequest(
@@ -1104,8 +1108,26 @@ class Engine:
             self._exiting.pop(key, None)
             return
         if pos.stop_order_id:
-            await self.adapter.cancel_order(pos.stop_order_id, pos.symbol)
-            pos.stop_order_id = None
+            try:
+                confirmed = await self.adapter.cancel_order(pos.stop_order_id, pos.symbol)
+                if confirmed is not True:
+                    raise ValueError("protective cancellation unconfirmed; refusing exit sell")
+                # Cancellation can deliver final fills; do not submit using a stale
+                # pre-cancel lifecycle or quantity after those callbacks.
+                self.store.require_open_position_identity(pos)
+                if self.ledger.get(pos.symbol, pos.strategy) is not pos:
+                    raise ValueError("position changed during protective cancellation")
+                pos.stop_order_id = None
+                self.store.save_position(pos)
+                qty = pos.qty if fraction >= 1 else round_qty(
+                    pos.qty * fraction, self.adapter.get_market_rules(pos.symbol).lot_step
+                )
+                if qty <= 0:
+                    raise ValueError("no remaining quantity after protective cancellation")
+            except Exception:
+                self.killswitch.latch_local_entry_hold()
+                self._exiting.pop(key, None)
+                raise
         label = reason if fraction >= 1 else f"partial ({reason})"
         order = await self.om.submit_exit(
             symbol=pos.symbol,

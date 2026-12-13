@@ -643,9 +643,10 @@ async def test_protection_has_distinct_durable_bound_intent_before_placement(eng
     try:
         with patch.object(engine.store, 'upsert_order'):
             await engine._ensure_protection(pos)
-            await engine._ensure_protection(pos)
-        assert len(requests) == 2
-        assert requests[0].client_order_id != requests[1].client_order_id
+            with pytest.raises(ValueError, match='existing protection'):
+                await engine._ensure_protection(pos)
+        assert len(requests) == 1
+        assert not engine.killswitch.can_open_entries()
         assert all(request.reduce_only for request in requests)
     finally:
         engine.adapter = original
@@ -672,3 +673,30 @@ async def test_stale_protection_refuses_before_venue_placement(engine):
         assert not engine.killswitch.can_open_entries()
     finally:
         engine.adapter = original
+
+
+@pytest.mark.parametrize('confirmation', [False, None, 1, 'true'])
+async def test_unconfirmed_protection_cancel_never_submits_exit(engine, monkeypatch, confirmation):
+    from decimal import Decimal
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START,
+                   stop_order_id='existing-stop')
+    engine.store.save_position(pos)
+
+    async def cancel(*args):
+        return confirmation
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail('unconfirmed cancel reached SELL submission')
+
+    monkeypatch.setattr(engine.adapter, 'cancel_order', cancel)
+    monkeypatch.setattr(engine.om, 'submit_exit', forbidden)
+    with pytest.raises(ValueError, match='unconfirmed'):
+        await engine._exit_position(pos, 'test')
+    assert pos.stop_order_id == 'existing-stop'
+    assert engine.store.open_positions()[0].stop_order_id == 'existing-stop'
+    assert not engine.killswitch.can_open_entries()
+    assert engine._exiting == {}

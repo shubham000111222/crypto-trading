@@ -131,3 +131,5 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 
 - [x] Bind newly created protective stops before placement and refuse stale lifecycle.
 - [ ] Reconcile/replace existing protection with confirmed cancellation/final fills and correct remaining quantity; repeated ensure must not leave duplicate outstanding stops.
+
+- [x] Stop blind protection stacking and unconfirmed cancel-then-SELL; recalculate exit quantity/check lifecycle after cancellation.
