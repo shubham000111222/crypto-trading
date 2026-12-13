@@ -282,7 +282,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
             if same_intent:
                 rules = self.get_market_rules(request.symbol)
                 same_intent = (
-                    round_qty(request.qty, rules.lot_step) == existing.qty
+                    (request.qty if request.reduce_only else round_qty(request.qty, rules.lot_step)) == existing.qty
                     and (round_price(request.price, rules.tick_size, request.side.value)
                          if request.price else None) == existing.price
                 )
@@ -332,6 +332,8 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 or request.stop_price % rules.tick_size != ZERO):
             self._refuse_order(request, "protective trigger must match venue tick grid; no implicit rounding")
         qty = round_qty(request.qty, rules.lot_step)
+        if request.reduce_only and qty != request.qty:
+            self._refuse_order(request, "reduce-only quantity must match venue lot grid; no partial coverage")
         if qty <= ZERO:
             self._refuse_order(request, "order quantity rounds to zero")
         if (any(not isinstance(value, Decimal) or not value.is_finite() or value <= ZERO
@@ -344,6 +346,18 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 or (price is not None and (not price.is_finite() or not math.isfinite(float(price))
                                           or float(price) <= 0))):
             self._refuse_order(request, "rounded order values outside finite positive transport range")
+        if (not isinstance(rules.min_notional, Decimal) or not rules.min_notional.is_finite()
+                or rules.min_notional < ZERO):
+            self._refuse_order(request, "invalid venue minimum notional")
+        if request.type in (OrderType.LIMIT, OrderType.STOP_LIMIT):
+            assert price is not None
+            if qty * price < rules.min_notional:
+                self._refuse_order(request, "rounded limit order below venue minimum notional")
+        if request.type is OrderType.STOP_LIMIT:
+            assert price is not None and request.stop_price is not None
+            if ((request.side is Side.SELL and price > request.stop_price)
+                    or (request.side is Side.BUY and price < request.stop_price)):
+                self._refuse_order(request, "stop-limit price is on unsupported side of trigger")
         params: dict[str, Any] = {
             "clientOrderId": request.client_order_id,
             "newClientOrderId": request.client_order_id,

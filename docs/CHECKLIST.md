@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1730 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1747 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -408,3 +408,8 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Respect declared CCXT decimal-place vs tick-size precision; refuse unsupported significant-digit/unknown modes. Absent-mode legacy compatibility remains unverified.
 
 - [x] Engine protection ceiling-quantizes effective long stop, persists strengthening and refuses unrepresentable full quantity instead of partial coverage. Last full1730/2 plus health75 including new regression.
+
+- [x] Limit/stop-limit minimum notional from rounded submitted values, including exact-boundary acceptance.
+- [x] Conservative side-consistent stop-limit trigger/limit validation after tick rounding.
+- [x] Exact lot-grid reduce-only quantity, including cached intent identity (no silent dust rounding).
+- [ ] Venue-specific market/stop-market notional using trustworthy reference and filter semantics; explicit dust recovery.

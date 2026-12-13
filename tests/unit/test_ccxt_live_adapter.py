@@ -435,7 +435,7 @@ def test_live_adapter_keeps_protective_sell_available_at_l3():
     adapter, exchange = adapter_with()
     assert adapter.killswitch is not None
     adapter.killswitch.trigger(KillLevel.L3, trigger="test", reason="pause")
-    asyncio.run(adapter.place_order(request(side=Side.SELL, reduce_only=True)))
+    asyncio.run(adapter.place_order(request(side=Side.SELL, reduce_only=True, qty=Decimal("0.003312"))))
     assert len([call for call in exchange.calls if call[0] == "create_order"]) == 1
 
 
@@ -513,7 +513,7 @@ def test_live_protective_sell_does_not_require_sizing_assertion():
     adapter, exchange = adapter_with()
     store = adapter.killswitch.store
     store.kv_set("operator_allocation_cap", {"cap": "invalid"})
-    order = asyncio.run(adapter.place_order(request(side=Side.SELL, reduce_only=True, sized_ramp_multiplier=None)))
+    order = asyncio.run(adapter.place_order(request(side=Side.SELL, reduce_only=True, qty=Decimal("0.003312"), sized_ramp_multiplier=None)))
     assert order.reduce_only
     assert [call for call in exchange.calls if call[0] == "create_order"]
     store.close()
@@ -1138,3 +1138,70 @@ def test_declared_unsupported_precision_refuses_instead_of_guessing(raw, mode):
 
     with pytest.raises(ValueError, match='precision'):
         _venue_precision_step(raw, mode, Decimal('0.0001'))
+
+
+@pytest.mark.parametrize('side,limit,trigger', [(Side.BUY, '43999', '44000'),
+                                               (Side.SELL, '44001', '44000')])
+def test_stop_limit_wrong_side_refuses_before_network(side, limit, trigger):
+    adapter, exchange = adapter_with()
+    with pytest.raises(PermanentExchangeError, match='unsupported side'):
+        asyncio.run(adapter.place_order(request(type=OrderType.STOP_LIMIT, side=side,
+                                               price=Decimal(limit), stop_price=Decimal(trigger))))
+    assert exchange.created == []
+    assert not adapter.killswitch.store.has_pending_submission()
+
+
+@pytest.mark.parametrize('order_type', [OrderType.LIMIT, OrderType.STOP_LIMIT])
+def test_minimum_notional_uses_rounded_limit_values(order_type, monkeypatch):
+    adapter, exchange = adapter_with()
+    rules = replace(adapter.get_market_rules(SYMBOL), min_notional=Decimal('145.7429705'))
+    monkeypatch.setattr(adapter, 'get_market_rules', lambda symbol: rules)
+    # Raw intent exceeds minimum, but the actual rounded request does not.
+    req = request(type=order_type, stop_price=Decimal('44000') if order_type is OrderType.STOP_LIMIT else None)
+    assert req.qty * req.price > rules.min_notional
+    with pytest.raises(PermanentExchangeError, match='below venue minimum notional'):
+        asyncio.run(adapter.place_order(req))
+    assert exchange.created == []
+    assert not adapter.killswitch.store.has_pending_submission()
+
+
+@pytest.mark.parametrize('value', [Decimal('NaN'), Decimal('-1'), True])
+def test_invalid_notional_rule_refuses_before_submission(value, monkeypatch):
+    adapter, exchange = adapter_with()
+    rules = replace(adapter.get_market_rules(SYMBOL), min_notional=value)
+    monkeypatch.setattr(adapter, 'get_market_rules', lambda symbol: rules)
+    with pytest.raises(PermanentExchangeError, match='invalid venue minimum notional'):
+        asyncio.run(adapter.place_order(request()))
+    assert exchange.created == []
+
+
+@pytest.mark.parametrize('order_type', [OrderType.MARKET, OrderType.LIMIT,
+                                       OrderType.STOP_MARKET, OrderType.STOP_LIMIT])
+def test_reduce_only_does_not_silently_round_away_exposure(order_type):
+    adapter, exchange = adapter_with()
+    with pytest.raises(PermanentExchangeError, match='no partial coverage'):
+        asyncio.run(adapter.place_order(request(side=Side.SELL, reduce_only=True, type=order_type,
+                                               stop_price=Decimal('45000'))))
+    assert exchange.created == []
+    assert not adapter.killswitch.store.has_pending_submission()
+
+
+@pytest.mark.parametrize('side,limit', [(Side.BUY, '44000'), (Side.SELL, '44000'),
+                                      (Side.BUY, '44001'), (Side.SELL, '43999')])
+def test_supported_stop_limit_relation_and_exact_minimum_are_accepted(side, limit, monkeypatch):
+    adapter, exchange = adapter_with()
+    qty = Decimal('0.003312')
+    rules = replace(adapter.get_market_rules(SYMBOL), min_notional=qty * Decimal(limit))
+    monkeypatch.setattr(adapter, 'get_market_rules', lambda symbol: rules)
+    order = asyncio.run(adapter.place_order(request(type=OrderType.STOP_LIMIT, side=side, qty=qty,
+                                                   price=Decimal(limit), stop_price=Decimal('44000'))))
+    assert order.qty == qty
+    assert len(exchange.created) == 1
+
+
+def test_cached_reduce_only_order_requires_exact_quantity_not_same_rounded_quantity():
+    adapter, exchange = adapter_with()
+    asyncio.run(adapter.place_order(request(side=Side.SELL, reduce_only=True, qty=Decimal('0.003312'))))
+    with pytest.raises(PermanentExchangeError, match='conflicting order intent'):
+        asyncio.run(adapter.place_order(request(side=Side.SELL, reduce_only=True)))
+    assert len(exchange.created) == 1

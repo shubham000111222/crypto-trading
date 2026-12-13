@@ -145,3 +145,7 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 - [x] In-memory fill exception rollback restores affected lifecycle/totals/close list; durable cross-ledger/database/risk fill transactions remain open.
 
 - [x] One-use local callback processing claims prevent same-journal-ID concurrent/restart replay; different callback IDs still require authoritative venue-trade deduplication.
+
+### Latest execution preflight scope
+
+Limit/stop-limit rounded-value minimum notional, conservative stop-limit side relationship, and exact reduce-only lot-grid quantity are implemented/tested. Remaining: venue-specific market/stop-market reference/average notional filters, explicit dust recovery, fresh/authenticated metadata and authoritative position/order/trade reconciliation. Do not treat stop trigger as executable price or refusals as proof exposure has been removed.
