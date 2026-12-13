@@ -126,3 +126,5 @@ The operator's quote currency, symbols, capital cap, hosting and optional integr
 - [x] Identity propagation: engine fill prechecks, trailing-stop ratchets and exit submission prechecks now validate local lifecycle; late-fill/order binding and atomic crash recovery remain unfinished.
 
 - [x] Exit binding creation now transactional/insert-only with lifecycle verification; protective and legacy orders, restart-safe client sequencing and durable fill replay remain open.
+
+- [x] Persist exit-intent namespace/counter for ordinary restart/concurrent-manager client-ID separation. Backup rollback/fork reconciliation, protection coverage and durable replay remain open.

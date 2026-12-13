@@ -1029,6 +1029,30 @@ class Store:
         return {r["status"]: int(r["c"]) for r in rows}
 
     # --- positions --------------------------------------------------------
+    def next_exit_intent(self) -> str:
+        """Allocate a durable local intent token; gaps after failed exits are safe."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT value FROM kv WHERE key='exit_intent_sequence'").fetchone()
+            if row is None:
+                namespace, counter = uuid.uuid4().hex, 0
+            else:
+                try:
+                    state = json.loads(row["value"])
+                    namespace, counter = state["namespace"], state["counter"]
+                    if (set(state) != {"namespace", "counter"} or not isinstance(namespace, str)
+                            or len(namespace) != 32 or any(c not in '0123456789abcdef' for c in namespace)
+                            or type(counter) is not int or not 0 <= counter < 2**63 - 1):
+                        raise ValueError("invalid sequence")
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError("invalid durable exit intent sequence") from exc
+            counter += 1
+            conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES('exit_intent_sequence',?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                (json.dumps({"namespace": namespace, "counter": counter}), iso(utcnow())),
+            )
+            return f"{namespace}:{counter}"
+
     def bind_exit_position(self, client_id: str, position_id: int, symbol: str, strategy: str) -> None:
         """Insert-only local exit binding and lifecycle check in one transaction."""
         if (not isinstance(client_id, str) or not client_id or len(client_id) > 256

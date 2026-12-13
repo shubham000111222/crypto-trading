@@ -111,7 +111,6 @@ class OrderManager:
         self.orders_window = SlidingWindowCounter(60, now_fn=now_fn)
         self.bucket = TokenBucket(rate=10, period=1.0, now_fn=now_fn)
         self._retry_rng_backoff = self.exec_cfg.retry_backoff_seconds
-        self._exit_seq = 0
         self.plans: dict[str, Any] = {}
         if hasattr(adapter, "on_fill"):
             adapter.on_fill = self._handle_adapter_fill
@@ -187,9 +186,9 @@ class OrderManager:
         if position_id is not None and (type(position_id) is not int or position_id <= 0):
             raise ValueError("invalid exit position identity")
         rules = self.adapter.get_market_rules(symbol)
-        self._exit_seq += 1
+        intent = self.store.next_exit_intent()
         request = OrderRequest(
-            tag=f"exit:{reason[:24]}:{self._exit_seq}",
+            tag=f"exit:{reason[:24]}:{intent}",
             symbol=symbol,
             side=Side.SELL,
             qty=round_qty(qty, rules.lot_step),
