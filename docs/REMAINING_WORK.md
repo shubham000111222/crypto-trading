@@ -180,3 +180,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Orchestrate requested-symbol private discovery, terminal trades, commission-currency movements and inventory/history rereads through reconciliation-scan.
 - [ ] Establish global symbol/retention coverage and transfers/conversions/opening baseline; scan remains read-only and cannot establish crash-atomic accounting or authorize release.
+
+- [x] Atomically retain complete terminal-order evidence batches after scan via explicit opt-in; conflicts/audit failures roll back all new evidence/bindings without clearing holds.
+- [ ] Complete scan provenance/inventory/history authority persistence, verified opening baseline/external flows and crash-atomic accounting application remain open.

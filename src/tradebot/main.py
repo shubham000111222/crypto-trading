@@ -364,6 +364,14 @@ def cmd_venue_inventory(args: argparse.Namespace) -> int:
         print("venue-inventory requires live/testnet mode", file=sys.stderr)
         return 2
 
+    retain = getattr(args, "retain_terminal_evidence", False)
+    if retain:
+        import re
+
+        if not isinstance(args.account_scope, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", args.account_scope):
+            print("retention requires an explicit nonsecret --account-scope label", file=sys.stderr)
+            return 2
+
     async def collect() -> dict[str, Any]:
         clock = Clock()
         adapter = CcxtLiveAdapter(cfg, MarketData(cfg.symbol_names()), clock, testnet=cfg.mode is Mode.TESTNET)
@@ -392,6 +400,20 @@ def cmd_venue_inventory(args: argparse.Namespace) -> int:
 
     try:
         result = asyncio.run(collect())
+        if retain:
+            from .core.store import Store
+            from .execution.evidence_registry import retain_execution_batch
+
+            reports = result["terminal_executions"]
+            if not reports:
+                raise ValueError("no terminal evidence to retain")
+            store = Store(cfg.settings.db_path)
+            try:
+                result["terminal_retention"] = retain_execution_batch(
+                    store, reports, mode=cfg.mode.value, account_scope=args.account_scope
+                )
+            finally:
+                store.close()
     except Exception:  # noqa: BLE001 - do not expose credentials/private endpoint error payloads
         print("private inventory unavailable or invalid; holds unchanged", file=sys.stderr)
         return 1
@@ -1161,6 +1183,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     scan = sub.add_parser("reconciliation-scan", help="bounded private multi-symbol evidence scan; no replay/reset")
     scan.add_argument("--compare-local", action="store_true", help="also diagnose local protection against closing inventory")
+    scan.add_argument("--retain-terminal-evidence", action="store_true", help="atomically retain terminal evidence in local DB; does not apply fills or clear holds")
+    scan.add_argument("--account-scope", default=None, help="explicit nonsecret account label required for retention")
     scan.set_defaults(scan_history=True)
 
     order_history = sub.add_parser("order-history", help="bounded private Binance spot order discovery (read-only)")

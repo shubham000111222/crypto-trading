@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1935 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1945 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -444,3 +444,6 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 
 - [x] Bounded multi-symbol inventory/order/trade/asset-movement scan with whole-operation caps and repeated history/inventory drift refusal; no partial persistence/replay.
 - [ ] Complete external-flow/baseline/account-market/retention coverage, atomic evidence retention/application and real exchange acceptance before global recovery authority.
+
+- [x] Atomic bounded multi-order terminal-evidence retention with account/mode/conflict checks, audit rollback and concurrent/restart dedup; explicit scan opt-in only.
+- [ ] Persist complete evidence-bound scan authority and crash-atomic position/cash/risk/fill application; terminal retention does not satisfy these.

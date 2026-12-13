@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from decimal import Decimal, localcontext
 from typing import Any
 
@@ -88,15 +89,19 @@ def _canonical(report: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, A
 
 
 def retain_execution_evidence(store: Store, report: dict[str, Any], *, mode: str, account_scope: str) -> dict[str, Any]:
-    """Atomically retain immutable order/trade evidence plus one audit event.
+    """Retain one report atomically without applying accounting or clearing holds."""
+    with store.transaction() as conn:
+        return _retain_execution_evidence(conn, store, report, mode=mode, account_scope=account_scope)
 
-    Restarts and multiple store connections deduplicate by economic identity. Any
-    conflicting order or trade rejects the whole batch, including earlier inserts.
-    No positions, fills, risk totals, submission markers or holds are modified.
-    """
+
+def _retain_execution_evidence(
+    conn: sqlite3.Connection, store: Store, report: dict[str, Any], *, mode: str, account_scope: str
+) -> dict[str, Any]:
     if (mode not in {'live', 'testnet'} or not isinstance(account_scope, str)
             or not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', account_scope)):
         raise ReconciliationError('explicit nonsecret account scope and live/testnet mode required')
+    if isinstance(report, dict) and report.get('mode', mode) != mode:
+        raise ReconciliationError('report mode differs from retention mode')
     order, trades = _canonical(report)
     if report.get('account_identity_source') != 'binance_private_account':
         raise ReconciliationError('private account identity source required')
@@ -111,44 +116,79 @@ def retain_execution_evidence(store: Store, report: dict[str, Any], *, mode: str
     payload = encode({'order': order, 'trades': trades})
     result = {'retained_trades': len(trades), 'new_order': False, 'safe_to_replay': False,
               'safe_to_clear_hold': False, 'account_reconciled': False}
-    with store.transaction() as conn:
-        binding = conn.execute(
-            'SELECT account_uid FROM recovery_account_bindings WHERE venue=? AND mode=? AND account_scope=?',
-            ('binance', mode, account_scope),
+    binding = conn.execute(
+        'SELECT account_uid FROM recovery_account_bindings WHERE venue=? AND mode=? AND account_scope=?',
+        ('binance', mode, account_scope),
+    ).fetchone()
+    if binding is not None and binding['account_uid'] != uid:
+        raise ReconciliationError('account scope already bound to a different private UID')
+    if binding is None:
+        conn.execute('INSERT INTO recovery_account_bindings VALUES (?,?,?,?)',
+                     ('binance', mode, account_scope, uid))
+        store.log_event('recovery_account_bound', {'venue': 'binance', 'mode': mode,
+                        'account_scope': account_scope, 'account_uid': uid}, actor='recovery')
+    row = conn.execute(
+        'SELECT payload FROM recovery_order_evidence WHERE venue=? AND mode=? AND account_scope=? AND symbol=? AND order_id=?',
+        (*scope, order['order_id']),
+    ).fetchone()
+    if row is not None and row['payload'] != payload:
+        raise ReconciliationError('conflicting immutable terminal order evidence')
+    for trade in trades:
+        trade_payload = encode(trade)
+        existing = conn.execute(
+            'SELECT payload FROM recovery_trade_evidence WHERE venue=? AND mode=? AND account_scope=? AND symbol=? AND trade_id=?',
+            (*scope, trade['trade_id']),
         ).fetchone()
-        if binding is not None and binding['account_uid'] != uid:
-            raise ReconciliationError('account scope already bound to a different private UID')
-        if binding is None:
-            conn.execute('INSERT INTO recovery_account_bindings VALUES (?,?,?,?)',
-                         ('binance', mode, account_scope, uid))
-            store.log_event('recovery_account_bound', {'venue': 'binance', 'mode': mode,
-                            'account_scope': account_scope, 'account_uid': uid}, actor='recovery')
-        row = conn.execute(
-            'SELECT payload FROM recovery_order_evidence WHERE venue=? AND mode=? AND account_scope=? AND symbol=? AND order_id=?',
-            (*scope, order['order_id']),
-        ).fetchone()
-        if row is not None and row['payload'] != payload:
-            raise ReconciliationError('conflicting immutable terminal order evidence')
-        for trade in trades:
-            trade_payload = encode(trade)
-            existing = conn.execute(
-                'SELECT payload FROM recovery_trade_evidence WHERE venue=? AND mode=? AND account_scope=? AND symbol=? AND trade_id=?',
-                (*scope, trade['trade_id']),
-            ).fetchone()
-            if existing is not None:
-                if existing['payload'] != trade_payload:
-                    raise ReconciliationError('conflicting economic trade identity')
-            elif row is not None:
-                raise ReconciliationError('incomplete retained evidence registry')
-            else:
-                conn.execute('INSERT INTO recovery_trade_evidence VALUES (?,?,?,?,?,?,?)',
-                             (*scope, trade['trade_id'], order['order_id'], trade_payload))
-        if row is None:
-            conn.execute('INSERT INTO recovery_order_evidence VALUES (?,?,?,?,?,?)',
-                         (*scope, order['order_id'], payload))
-            store.log_event('execution_evidence_retained', {'venue': 'binance', 'mode': mode,
-                            'account_scope': account_scope, 'account_uid': uid, 'symbol': order['symbol'],
-                            'order_id': order['order_id'], 'trade_count': len(trades),
-                            'safe_to_replay': False}, actor='recovery')
-            result['new_order'] = True
+        if existing is not None:
+            if existing['payload'] != trade_payload:
+                raise ReconciliationError('conflicting economic trade identity')
+        elif row is not None:
+            raise ReconciliationError('incomplete retained evidence registry')
+        else:
+            conn.execute('INSERT INTO recovery_trade_evidence VALUES (?,?,?,?,?,?,?)',
+                         (*scope, trade['trade_id'], order['order_id'], trade_payload))
+    if row is None:
+        conn.execute('INSERT INTO recovery_order_evidence VALUES (?,?,?,?,?,?)',
+                     (*scope, order['order_id'], payload))
+        store.log_event('execution_evidence_retained', {'venue': 'binance', 'mode': mode,
+                        'account_scope': account_scope, 'account_uid': uid, 'symbol': order['symbol'],
+                        'order_id': order['order_id'], 'trade_count': len(trades),
+                        'safe_to_replay': False}, actor='recovery')
+        result['new_order'] = True
     return result
+
+
+def retain_execution_batch(
+    store: Store, reports: list[dict[str, Any]], *, mode: str, account_scope: str
+) -> dict[str, Any]:
+    """One transaction for <=100 terminal reports/5000 input trades and audit.
+
+    Same positive private UID required. Duplicate equivalent evidence deduplicates;
+    conflicting reports, aliases, trades or failed audit roll back the whole batch.
+    Batch retention is not scan-completeness certification or applied accounting.
+    """
+    if not isinstance(reports, list) or not 1 <= len(reports) <= 100:
+        raise ReconciliationError('nonempty bounded terminal evidence batch required')
+    uid: str | None = None
+    input_trades = 0
+    for report in reports:
+        if not isinstance(report, dict) or not isinstance(report.get('trades'), list):
+            raise ReconciliationError('invalid batch report shape')
+        current = _identity(report.get('account_uid'))
+        if current == '0' or uid is not None and uid != current:
+            raise ReconciliationError('batch reports span different or invalid accounts')
+        uid = current
+        input_trades += len(report['trades'])
+        if input_trades > 5000:
+            raise ReconciliationError('terminal evidence batch trade budget exceeded')
+    new_orders = 0
+    with store.transaction() as conn:
+        for report in reports:
+            result = _retain_execution_evidence(conn, store, report, mode=mode, account_scope=account_scope)
+            new_orders += int(result['new_order'])
+        store.log_event('execution_evidence_batch_retained', {
+            'venue': 'binance', 'mode': mode, 'account_uid': uid, 'account_scope': account_scope,
+            'input_reports': len(reports), 'new_orders': new_orders, 'safe_to_replay': False,
+        }, actor='recovery')
+    return {'input_reports': len(reports), 'new_orders': new_orders, 'safe_to_replay': False,
+            'safe_to_clear_hold': False, 'account_reconciled': False}

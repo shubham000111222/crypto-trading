@@ -251,3 +251,114 @@ def test_registry_retains_and_deduplicates_more_than_one_page(tmp_path):
         assert count(store, 'recovery_trade_evidence') == size
     finally:
         store.close()
+
+
+def test_atomic_batch_retains_all_orders_and_deduplicates_on_restart(tmp_path):
+    from tradebot.execution.evidence_registry import retain_execution_batch
+
+    path = tmp_path / 'state.sqlite'
+    one, two = report(), report()
+    two['order']['order_id'] = two['trades'][0]['order_id'] = '43'
+    two['trades'][0]['trade_id'] = '100'
+    store = Store(path)
+    try:
+        result = retain_execution_batch(store, [one, two], mode='testnet', account_scope='batch-a')
+        assert result['new_orders'] == 2
+        assert result['safe_to_replay'] is False
+        assert count(store, 'recovery_trade_evidence') == 2
+        assert count(store, 'fills') == count(store, 'positions') == 0
+    finally:
+        store.close()
+    store = Store(path)
+    try:
+        result = retain_execution_batch(store, [one, two], mode='testnet', account_scope='batch-a')
+        assert result['new_orders'] == 0
+        assert count(store, 'recovery_trade_evidence') == 2
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('fault', ['last-report', 'cross-order-trade', 'mixed-uid', 'mixed-mode', 'audit'])
+def test_failed_batch_retains_no_earlier_evidence_binding_or_audit(tmp_path, monkeypatch, fault):
+    from tradebot.execution.evidence_registry import retain_execution_batch
+
+    store = Store(tmp_path / 'state.sqlite')
+    one, two = report(), report()
+    two['order']['order_id'] = two['trades'][0]['order_id'] = '43'
+    if fault == 'last-report':
+        two['trades'][0]['qty'] = '.5'
+    elif fault == 'mixed-uid':
+        two['account_uid'] = '67890'
+    elif fault == 'mixed-mode':
+        two['mode'] = 'live'
+    elif fault == 'audit':
+        original = store.log_event
+
+        def fail_batch(kind, *args, **kwargs):
+            if kind == 'execution_evidence_batch_retained':
+                raise OSError('final audit failed')
+            return original(kind, *args, **kwargs)
+
+        monkeypatch.setattr(store, 'log_event', fail_batch)
+    try:
+        with pytest.raises((ValueError, OSError)):
+            retain_execution_batch(store, [one, two], mode='testnet', account_scope='batch-a')
+        assert count(store, 'recovery_account_bindings') == 0
+        assert count(store, 'recovery_order_evidence') == count(store, 'recovery_trade_evidence') == 0
+        assert store.events() == []
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('size', [0, 101])
+def test_empty_or_oversized_batch_refuses(tmp_path, size):
+    from tradebot.execution.evidence_registry import retain_execution_batch
+
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        with pytest.raises(ReconciliationError):
+            retain_execution_batch(store, [report()] * size, mode='testnet', account_scope='batch-a')
+        assert count(store, 'recovery_account_bindings') == 0
+    finally:
+        store.close()
+
+
+def test_two_batch_connections_commit_economic_evidence_exactly_once(tmp_path):
+    from tradebot.execution.evidence_registry import retain_execution_batch
+
+    path = tmp_path / 'state.sqlite'
+    one, two = Store(path), Store(path)
+    try:
+        def retain_batch(store):
+            return retain_execution_batch(store, [report()], mode='testnet', account_scope='batch-a')
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(retain_batch, [one, two]))
+        assert sum(result['new_orders'] for result in results) == 1
+        assert count(one, 'recovery_trade_evidence') == 1
+        assert len(one.events(kinds=['execution_evidence_retained'])) == 1
+    finally:
+        one.close()
+        two.close()
+
+
+def test_failed_batch_preserves_prior_evidence_and_existing_holds(tmp_path):
+    from tradebot.execution.evidence_registry import retain_execution_batch
+
+    store = Store(tmp_path / 'state.sqlite')
+    try:
+        retain(store)
+        store.latch_execution_observation_fault('unresolved')
+        before = len(store.events(limit=1000))
+        added, conflict = report(), report()
+        added['order']['order_id'] = added['trades'][0]['order_id'] = '43'
+        added['trades'][0]['trade_id'] = '100'
+        conflict['trades'][0]['commission'] = '.02'
+        with pytest.raises(ReconciliationError, match='conflicting'):
+            retain_execution_batch(store, [added, conflict], mode='testnet', account_scope='batch-alias')
+        assert count(store, 'recovery_trade_evidence') == count(store, 'recovery_order_evidence') == 1
+        assert count(store, 'recovery_account_bindings') == 1
+        assert store.has_execution_observation_fault()
+        assert len(store.events(limit=1000)) == before
+    finally:
+        store.close()
