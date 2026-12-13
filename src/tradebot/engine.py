@@ -1159,12 +1159,17 @@ class Engine:
                         or order.symbol != pos.symbol or order.strategy != pos.strategy
                         or order.side is not Side.SELL or order.type is not OrderType.MARKET
                         or order.reduce_only is not True
+                        or not isinstance(order.status, OrderStatus)
                         or order.status not in (OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED, OrderStatus.FILLED)
                         or not isinstance(order.qty, Decimal) or not order.qty.is_finite()
-                        or not ZERO < order.qty <= qty
+                        or order.qty <= ZERO
+                        or order.qty != round_qty(qty, self.adapter.get_market_rules(pos.symbol).lot_step)
                         or not isinstance(order.filled_qty, Decimal) or not order.filled_qty.is_finite()
                         or not ZERO <= order.filled_qty <= order.qty
-                        or (order.status is OrderStatus.FILLED and order.filled_qty != order.qty)):
+                        or (order.status is OrderStatus.FILLED and order.filled_qty != order.qty)
+                        or (order.status is OrderStatus.SUBMITTED and order.filled_qty != ZERO)
+                        or (order.status is OrderStatus.PARTIALLY_FILLED
+                            and not ZERO < order.filled_qty < order.qty)):
                     raise ValueError("invalid replacement exit order acknowledgement")
                 binding = self.store.kv_get("exit_position:" + order.client_order_id)
                 if binding != {"position_id": pos.persisted_id, "symbol": pos.symbol, "strategy": pos.strategy}:

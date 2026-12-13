@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1575 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1581 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -360,3 +360,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Cancellation journal spans cancel-to-replacement-exit submission; None/error/interruption retains entry block. Returned-order/fill evidence acceptance remains open.
 
 - [x] Validate replacement exit acknowledgement identity/type/side/reduce-only/quantities/status and persisted lifecycle binding before clearing cancellation handoff. Open order is not resolved exposure.
+
+- [x] Cancel-handoff status must be enum and agree with filled quantity; returned quantity must match lot-rounded request, not silently undersize.

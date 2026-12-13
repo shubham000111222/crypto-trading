@@ -732,7 +732,9 @@ async def test_failed_cancel_fault_persistence_keeps_local_hold(engine, monkeypa
     assert engine._exiting == {}
 
 
-@pytest.mark.parametrize('outcome', ['rejected', 'exception', 'accepted', 'bad-status', 'bad-symbol'])
+@pytest.mark.parametrize('outcome', ['rejected', 'exception', 'accepted', 'bad-status', 'bad-symbol',
+                                     'text-status', 'partial-zero', 'partial-full', 'submitted-filled',
+                                     'filled-zero', 'undersized'])
 async def test_cancel_journal_is_retained_until_exit_submission_returns_order(engine, monkeypatch, outcome):
     from decimal import Decimal
 
@@ -758,14 +760,18 @@ async def test_cancel_journal_is_retained_until_exit_submission_returns_order(en
         from tradebot.core.models import Order, OrderStatus, OrderType, Side
 
         engine.store.bind_exit_position('accepted-exit', pos.persisted_id, pos.symbol, pos.strategy)
+        status = {'bad-status': OrderStatus.REJECTED, 'text-status': 'SUBMITTED',
+                  'partial-zero': OrderStatus.PARTIALLY_FILLED, 'partial-full': OrderStatus.PARTIALLY_FILLED,
+                  'filled-zero': OrderStatus.FILLED}.get(outcome, OrderStatus.SUBMITTED)
         return Order(client_order_id='accepted-exit', symbol='ETH/USDT' if outcome == 'bad-symbol' else pos.symbol,
-                     strategy=pos.strategy, side=Side.SELL, type=OrderType.MARKET, qty=pos.qty,
-                     price=None, reduce_only=True,
-                     status=OrderStatus.REJECTED if outcome == 'bad-status' else OrderStatus.SUBMITTED)
+                     strategy=pos.strategy, side=Side.SELL, type=OrderType.MARKET,
+                     qty=pos.qty / 2 if outcome == 'undersized' else pos.qty,
+                     filled_qty=pos.qty if outcome in ('partial-full', 'submitted-filled') else Decimal('0'),
+                     price=None, reduce_only=True, status=status)
 
     monkeypatch.setattr(engine.adapter, 'cancel_order', cancel)
     monkeypatch.setattr(engine.om, 'submit_exit', submit)
-    if outcome in ('bad-status', 'bad-symbol'):
+    if outcome not in ('accepted', 'rejected', 'exception'):
         with pytest.raises(ValueError, match='acknowledgement'):
             await engine._exit_position(pos, 'test')
     elif outcome == 'exception':
