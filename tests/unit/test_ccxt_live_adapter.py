@@ -1044,3 +1044,19 @@ def test_off_grid_protective_trigger_refuses_without_implicit_rounding(order_typ
         asyncio.run(adapter.place_order(request(type=order_type, stop_price=Decimal(stop))))
     assert exchange.created == []
     assert not adapter.killswitch.store.has_pending_submission()
+
+
+@pytest.mark.parametrize('bounds', [
+    {'min_qty': Decimal('0.01')}, {'max_qty': Decimal('0.001')},
+    {'min_qty': Decimal('NaN')}, {'max_qty': Decimal('Infinity')},
+    {'min_qty': Decimal('0')}, {'max_qty': True},
+    {'min_qty': Decimal('2'), 'max_qty': Decimal('1')},
+])
+def test_venue_quantity_bounds_refuse_without_clamping_or_submission(bounds, monkeypatch):
+    adapter, exchange = adapter_with()
+    rules = replace(adapter.get_market_rules(SYMBOL), **bounds)
+    monkeypatch.setattr(adapter, 'get_market_rules', lambda symbol: rules)
+    with pytest.raises(PermanentExchangeError, match='quantity.*bounds'):
+        asyncio.run(adapter.place_order(request()))
+    assert exchange.created == []
+    assert not adapter.killswitch.store.has_pending_submission()

@@ -284,6 +284,11 @@ class CcxtLiveAdapter(ExchangeAdapter):
         qty = round_qty(request.qty, rules.lot_step)
         if qty <= ZERO:
             self._refuse_order(request, "order quantity rounds to zero")
+        if (any(not isinstance(value, Decimal) or not value.is_finite() or value <= ZERO
+                for value in (rules.min_qty, rules.max_qty)) or rules.min_qty > rules.max_qty):
+            self._refuse_order(request, "invalid venue quantity bounds")
+        if not rules.min_qty <= qty <= rules.max_qty:
+            self._refuse_order(request, "rounded order quantity outside venue bounds")
         price = round_price(request.price, rules.tick_size, request.side.value) if request.price else None
         if (not math.isfinite(float(qty)) or float(qty) <= 0
                 or (price is not None and (not price.is_finite() or not math.isfinite(float(price))
