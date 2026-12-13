@@ -90,8 +90,12 @@ def _canonical(report: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, A
 
 def retain_execution_evidence(store: Store, report: dict[str, Any], *, mode: str, account_scope: str) -> dict[str, Any]:
     """Retain one report atomically without applying accounting or clearing holds."""
+    from .economic_journal import _journal_executions
+
     with store.transaction() as conn:
-        return _retain_execution_evidence(conn, store, report, mode=mode, account_scope=account_scope)
+        result = _retain_execution_evidence(conn, store, report, mode=mode, account_scope=account_scope)
+        journal = _journal_executions(conn, [report | {"mode": mode}])
+        return result | {"journal_new_trades": journal["new_trades"], "live_ledger_applied": False}
 
 
 def _retain_execution_evidence(
@@ -181,14 +185,18 @@ def retain_execution_batch(
         input_trades += len(report['trades'])
         if input_trades > 5000:
             raise ReconciliationError('terminal evidence batch trade budget exceeded')
+    from .economic_journal import _journal_executions
+
     new_orders = 0
     with store.transaction() as conn:
         for report in reports:
             result = _retain_execution_evidence(conn, store, report, mode=mode, account_scope=account_scope)
             new_orders += int(result['new_order'])
+        journal = _journal_executions(conn, [report | {"mode": mode} for report in reports])
         store.log_event('execution_evidence_batch_retained', {
             'venue': 'binance', 'mode': mode, 'account_uid': uid, 'account_scope': account_scope,
             'input_reports': len(reports), 'new_orders': new_orders, 'safe_to_replay': False,
         }, actor='recovery')
-    return {'input_reports': len(reports), 'new_orders': new_orders, 'safe_to_replay': False,
+    return {'input_reports': len(reports), 'new_orders': new_orders,
+            'journal_new_trades': journal['new_trades'], 'live_ledger_applied': False, 'safe_to_replay': False,
             'safe_to_clear_hold': False, 'account_reconciled': False}

@@ -6,6 +6,7 @@ position/risk application or authenticated recovery is inferred from these rows.
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections import defaultdict
 from decimal import Decimal, localcontext
 from typing import Any
@@ -22,6 +23,12 @@ def journal_executions(store: Store, reports: list[dict[str, Any]]) -> dict[str,
     Identity includes environment, UID, symbol and venue trade ID, not callback UUID.
     Conflicting economics/order attribution refuse the entire transaction.
     """
+    with store.transaction() as conn:
+        return _journal_executions(conn, reports)
+
+
+def _journal_executions(conn: sqlite3.Connection, reports: list[dict[str, Any]]) -> dict[str, Any]:
+    """Caller owns transaction, allowing atomic evidence and journal retention."""
     summary = reconstruct_movements(reports)  # Bounds, identity and batch conflicts.
     scope = ('binance', summary['mode'], summary['account_uid'])
     pending = {}
@@ -41,16 +48,15 @@ def journal_executions(store: Store, reports: list[dict[str, Any]]) -> dict[str,
                 delta = json.dumps({asset: str(value) for asset, value in sorted(movements.items())}, sort_keys=True)
                 pending[(trade['symbol'], trade['trade_id'])] = (payload, delta)
     added = 0
-    with store.transaction() as conn:
-        for (symbol, tid), (payload, delta) in pending.items():
-            key = (*scope, symbol, tid)
-            prior = conn.execute('SELECT payload,movements FROM economic_journal WHERE '
-                                 'venue=? AND mode=? AND account_uid=? AND symbol=? AND trade_id=?', key).fetchone()
-            if prior is not None:
-                if prior['payload'] != payload or prior['movements'] != delta:
-                    raise ReconciliationError('economic identity conflicts with durable journal')
-                continue
-            conn.execute('INSERT INTO economic_journal VALUES (?,?,?,?,?,?,?)', (*key, payload, delta))
-            added += 1
+    for (symbol, tid), (payload, delta) in pending.items():
+        key = (*scope, symbol, tid)
+        prior = conn.execute('SELECT payload,movements FROM economic_journal WHERE '
+                             'venue=? AND mode=? AND account_uid=? AND symbol=? AND trade_id=?', key).fetchone()
+        if prior is not None:
+            if prior['payload'] != payload or prior['movements'] != delta:
+                raise ReconciliationError('economic identity conflicts with durable journal')
+            continue
+        conn.execute('INSERT INTO economic_journal VALUES (?,?,?,?,?,?,?)', (*key, payload, delta))
+        added += 1
     return {'new_trades': added, 'duplicate_trades': len(pending) - added,
             'live_ledger_applied': False, 'safe_to_clear_hold': False, 'history_complete': False}

@@ -108,3 +108,66 @@ os._exit(73)
     assert journal_executions(store, [evidence()])['new_trades'] == 1 - expected
     assert len(rows(store)) == 1
     store.close()
+
+
+@pytest.mark.parametrize('batch', [False, True])
+def test_retention_and_journal_commit_together_and_deduplicate(batch):
+    from tradebot.execution.evidence_registry import retain_execution_batch, retain_execution_evidence
+
+    store = Store()
+    fn = retain_execution_batch if batch else retain_execution_evidence
+    reports = [evidence()] if batch else evidence()
+    result = fn(store, reports, mode='testnet', account_scope='primary')
+    assert result['journal_new_trades'] == 1
+    assert len(rows(store)) == 1
+    assert fn(store, reports, mode='testnet', account_scope='primary')['journal_new_trades'] == 0
+    assert store.count_events('execution_evidence_retained') == 1
+
+
+@pytest.mark.parametrize('batch', [False, True])
+def test_journal_conflict_rolls_back_retention_bindings_and_audit(batch):
+    from tradebot.execution.evidence_registry import retain_execution_batch, retain_execution_evidence
+
+    store = Store()
+    journal_executions(store, [evidence(fee='.02')])
+    fn = retain_execution_batch if batch else retain_execution_evidence
+    reports = [evidence()] if batch else evidence()
+    with pytest.raises(ReconciliationError, match='conflicts'):
+        fn(store, reports, mode='testnet', account_scope='primary')
+    with store.transaction() as conn:
+        for table in ['recovery_account_bindings', 'recovery_order_evidence', 'recovery_trade_evidence']:
+            assert conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
+    assert store.count_events('execution_evidence_retained') == 0
+    assert store.count_events('recovery_account_bound') == 0
+    assert len(rows(store)) == 1
+
+
+def test_retention_audit_failure_rolls_back_new_shadow_journal(monkeypatch):
+    from tradebot.execution.evidence_registry import retain_execution_batch
+
+    store = Store()
+    original = store.log_event
+
+    def audit(kind, *args, **kwargs):
+        if kind == 'execution_evidence_batch_retained':
+            raise RuntimeError('audit failed after journal insert')
+        return original(kind, *args, **kwargs)
+
+    monkeypatch.setattr(store, 'log_event', audit)
+    with pytest.raises(RuntimeError, match='audit failed'):
+        retain_execution_batch(store, [evidence()], mode='testnet', account_scope='primary')
+    assert rows(store) == []
+    assert store.count_events('execution_evidence_retained') == 0
+
+
+def test_legacy_retained_evidence_gets_journal_on_explicit_reretention():
+    from tradebot.execution.evidence_registry import retain_execution_evidence
+
+    store = Store()
+    retain_execution_evidence(store, evidence(), mode='testnet', account_scope='primary')
+    with store.transaction() as conn:
+        conn.execute('DELETE FROM economic_journal')  # Model pre-journal retained state.
+    result = retain_execution_evidence(store, evidence(), mode='testnet', account_scope='primary')
+    assert result['new_order'] is False
+    assert result['journal_new_trades'] == 1
+    assert store.count_events('execution_evidence_retained') == 1
