@@ -364,7 +364,8 @@ def cmd_venue_inventory(args: argparse.Namespace) -> int:
         print("venue-inventory requires live/testnet mode", file=sys.stderr)
         return 2
 
-    retain = getattr(args, "retain_terminal_evidence", False)
+    retain_receipt = getattr(args, "retain_scan_receipt", False)
+    retain = getattr(args, "retain_terminal_evidence", False) or retain_receipt
     if retain:
         import re
 
@@ -409,9 +410,14 @@ def cmd_venue_inventory(args: argparse.Namespace) -> int:
                 raise ValueError("no terminal evidence to retain")
             store = Store(cfg.settings.db_path)
             try:
-                result["terminal_retention"] = retain_execution_batch(
-                    store, reports, mode=cfg.mode.value, account_scope=args.account_scope
-                )
+                if retain_receipt:
+                    from .execution.scan_receipts import retain_scan_receipt
+
+                    result["scan_retention"] = retain_scan_receipt(store, result, account_scope=args.account_scope)
+                else:
+                    result["terminal_retention"] = retain_execution_batch(
+                        store, reports, mode=cfg.mode.value, account_scope=args.account_scope
+                    )
             finally:
                 store.close()
     except Exception:  # noqa: BLE001 - do not expose credentials/private endpoint error payloads
@@ -1184,6 +1190,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan = sub.add_parser("reconciliation-scan", help="bounded private multi-symbol evidence scan; no replay/reset")
     scan.add_argument("--compare-local", action="store_true", help="also diagnose local protection against closing inventory")
     scan.add_argument("--retain-terminal-evidence", action="store_true", help="atomically retain terminal evidence in local DB; does not apply fills or clear holds")
+    scan.add_argument("--retain-scan-receipt", action="store_true", help="atomically retain full scan observations and terminal evidence; no recovery authority")
     scan.add_argument("--account-scope", default=None, help="explicit nonsecret account label required for retention")
     scan.set_defaults(scan_history=True)
 
