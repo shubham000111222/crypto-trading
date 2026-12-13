@@ -1,7 +1,7 @@
 """Authenticated Binance terminal-order evidence collection, not accounting replay.
 
 Uses private endpoints from the configured CCXT connection. Completeness is bounded
-by Binance's orderId query contract; capped responses refuse instead of guessing.
+by Binance's orderId/fromId query contract; budget exhaustion refuses.
 No hold is cleared and no ledger is changed by this module.
 """
 from __future__ import annotations
@@ -25,7 +25,12 @@ def _identifier(raw: Any) -> str:
 
 
 async def reconcile_terminal_order(exchange: Any, symbol: str, order_id: str) -> dict[str, Any]:
-    """Read terminal order, all its trades (<1000), and terminal order again.
+    """Bound the entire private evidence collection, not just individual requests."""
+    return await asyncio.wait_for(_collect_terminal_order(exchange, symbol, order_id), timeout=60)
+
+
+async def _collect_terminal_order(exchange: Any, symbol: str, order_id: str) -> dict[str, Any]:
+    """Read terminal order, up to 10000 paginated trades, and terminal order again.
 
     Trade IDs are economic identities scoped to venue/symbol, not callback UUIDs.
     Validates exact cumulative base/quote totals and commission assets. A matching
@@ -74,9 +79,32 @@ async def reconcile_terminal_order(exchange: Any, symbol: str, order_id: str) ->
                 "filled_qty": str(filled), "quote_qty": str(quote)}
 
     before = order(await query("private_get_order", params))
-    raw_trades = await query("private_get_mytrades", params | {"limit": 1000})
-    if not isinstance(raw_trades, list) or len(raw_trades) >= 1000:
-        raise ReconciliationError("trade query incomplete or capped; manual paginated recovery required")
+    # Binance documents symbol+orderId+fromId; absent fromId returns recent trades.
+    # Start at zero, never assume a short recent tail is complete history.
+    raw_trades: list[dict[str, Any]] = []
+    cursor = 0
+    pages = 0
+    for _ in range(11):  # 10 full pages plus an empty completion page
+        page = await query("private_get_mytrades", params | {"limit": 1000, "fromId": cursor})
+        pages += 1
+        if not isinstance(page, list) or len(page) > 1000:
+            raise ReconciliationError("invalid or oversized trade page")
+        previous = cursor - 1
+        for item in page:
+            if not isinstance(item, dict):
+                raise ReconciliationError("invalid trade page row")
+            page_tid = int(_identifier(item.get("id")))
+            if page_tid < cursor or page_tid <= previous:
+                raise ReconciliationError("trade cursor did not advance monotonically")
+            previous = page_tid
+        if len(raw_trades) + len(page) > 10000:
+            raise ReconciliationError("trade history exceeds recovery row budget")
+        raw_trades.extend(page)
+        if len(page) < 1000:
+            break
+        cursor = previous + 1
+    else:
+        raise ReconciliationError("trade history exceeds recovery page budget")
     trades: list[dict[str, str]] = []
     seen: set[str] = set()
     total_qty, total_quote = Decimal(0), Decimal(0)
@@ -108,6 +136,8 @@ async def reconcile_terminal_order(exchange: Any, symbol: str, order_id: str) ->
     if uid_before != uid_after:
         raise ReconciliationError("private account changed during evidence collection")
     return {"scope": "single terminal Binance spot order", "order": after, "trades": trades,
+            "trade_query": {"from_id": "0", "pages": pages, "page_limit": 1000,
+                            "rows": len(trades), "complete_under_endpoint_contract": True},
             "account_uid": uid_before, "account_identity_source": "binance_private_account",
             "totals_match": True, "safe_to_replay": False, "safe_to_clear_hold": False,
             "account_reconciled": False}

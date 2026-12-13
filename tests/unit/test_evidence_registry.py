@@ -236,3 +236,18 @@ def test_legacy_unbound_evidence_is_not_silently_adopted(tmp_path):
         assert count(store, 'fills') == 0
     finally:
         store.close()
+
+
+def test_registry_retains_and_deduplicates_more_than_one_page(tmp_path):
+    store = Store(tmp_path / 'state.sqlite')
+    raw = report()
+    size = 1001
+    raw['order'].update(qty=str(size), filled_qty=str(size), quote_qty=str(size * 10))
+    template = raw['trades'][0]
+    raw['trades'] = [dict(template, trade_id=str(i)) for i in range(size)]
+    try:
+        assert retain(store, raw)['new_order'] is True
+        assert retain(store, raw)['new_order'] is False
+        assert count(store, 'recovery_trade_evidence') == size
+    finally:
+        store.close()

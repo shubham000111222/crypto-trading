@@ -159,3 +159,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Private account UID bracketing and immutable UID-scoped alias binding for retained recovery evidence; legacy unbound rows are not silently adopted.
 - [ ] Global paginated history/balance/protection reconciliation, crash-atomic fill application and signed evidence-bound recovery release remain unfinished despite successful UID binding.
+
+- [x] Per-terminal-order private trade pagination up to10000 rows with explicit fromId=0, monotonic cursors and bounded whole-operation deadline; no silent recent-tail acceptance.
+- [ ] Account-wide discovery/coverage, active/protective orders and balances/external activity still require independent reconciliation; per-order pagination is not global coverage.

@@ -28,13 +28,16 @@ PowerShell example (use a real terminal exchange order ID and configured symbol)
 python -m tradebot order-evidence --mode testnet --symbol BTC/USDT --order-id 123456
 ```
 
-This read-only command uses configured credentials through CCXT private Binance spot endpoints. It does not accept credentials as arguments, modify the local DB or submit/cancel orders. It queries the terminal order, its orderId-scoped trades, then the terminal order again. It checks:
+This read-only command uses configured credentials through CCXT private Binance spot endpoints. It does not accept credentials as arguments, modify the local DB or submit/cancel orders. It queries the terminal order, its paginated orderId-scoped trades, then the terminal order again. It checks:
 
 - terminal status, order/client/symbol/side identity and quantity consistency;
 - unique economic trade IDs, exact cumulative base and quote totals;
 - explicit commission amount **and asset**, including third-currency fees;
 - stable before/after terminal order observations;
-- responses at the 1000-trade cap refuse instead of claiming completeness.
+- history starts at fromId=0 and advances through strictly increasing economic IDs;
+- 1000-row pages continue until a short/empty completion page; up to 10000 rows and 11 requests are allowed;
+- cursor regression/duplicates, malformed/oversized pages, budget exhaustion or transport failure refuse the entire report;
+- the whole collection has a 60-second deadline, in addition to ten-second per-request timeouts.
 
 The adapter also exposes `inspect_terminal_execution` to audit the report in the existing event store; failed inspection latches a fault. CLI output is not signed recovery authority.
 
@@ -53,3 +56,7 @@ The registry is **not applied accounting**. Existing callback processing does no
 The collector queries the private account endpoint before order/trade reads and again after successful reconciliation. Both responses must identify SPOT and the same positive numeric UID. Missing UID, unexpected account type or an account switch refuses the report. The registry requires the private-account source marker and UID, binds aliases immutably in the same transaction, and keys new evidence in an internal UID namespace distinct from old label-only rows. Older unbound evidence is retained unchanged, not adopted or used as replay authority. Multiple aliases for one UID deduplicate; one alias cannot switch UID across restarts. Failed evidence retention also rolls back newly proposed alias bindings/audit.
 
 This trusts the configured CCXT private connection and endpoint responses; a Python report/source string is not a signature or external attestation. Missing UID on a testnet/venue variant refuses rather than fabricating identity. Mode remains selected by configured environment; endpoint/environment attestation, compromised-process resistance and actual live/testnet acceptance remain unverified. No account balances/history are declared globally reconciled by UID matching alone.
+
+### Pagination contract
+
+Implementation follows Binance's documented `symbol + orderId + fromId` parameter combination, with inclusive fromId: [Account trade list](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#account-trade-list-user_data). The first request explicitly uses zero because omitted fromId returns recent trades rather than establishing the beginning of order history. Numeric gaps are allowed; repeated/out-of-order IDs are not. Exactly10000 trades requires an eleventh empty completion page. Matching terminal totals and stable UID/order checks remain mandatory even after pagination completes. A short page is completeness only under the configured endpoint's contract, not independent proof of exchange retention/history correctness. Registry retention accepts at most10000 trades atomically. No partial history is retained as a completed report.

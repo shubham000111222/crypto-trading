@@ -99,7 +99,7 @@ async def test_terminal_private_evidence_preserves_economic_trade_id_and_fee_cur
     assert report['trades'][0]['commission_asset'] == 'BNB'
     assert report['safe_to_replay'] is report['safe_to_clear_hold'] is report['account_reconciled'] is False
     assert exchange.private_get_order.await_count == 2
-    exchange.private_get_mytrades.assert_awaited_once_with({'symbol': 'BTCUSDT', 'orderId': '42', 'limit': 1000})
+    exchange.private_get_mytrades.assert_awaited_once_with({'symbol': 'BTCUSDT', 'orderId': '42', 'limit': 1000, 'fromId': 0})
 
 
 @pytest.mark.asyncio
@@ -165,3 +165,61 @@ async def test_account_switch_during_collection_refuses_even_when_order_totals_m
         {'uid': 12345, 'accountType': 'SPOT'}, {'uid': 67890, 'accountType': 'SPOT'}]
     with pytest.raises(ReconciliationError, match='account changed'):
         await reconcile_terminal_order(exchange, 'BTC/USDT', '42')
+
+
+def paged_terminal_venue(size):
+    exchange = terminal_venue()
+    exchange.private_get_order.return_value.update(origQty=str(size), executedQty=str(size),
+                                                   cummulativeQuoteQty=str(size * 10))
+    template = exchange.private_get_mytrades.return_value[0]
+    history = [dict(template, id=i) for i in range(size)]
+
+    async def page(params):
+        start = params['fromId']
+        return history[start:start + params['limit']]
+
+    exchange.private_get_mytrades = AsyncMock(side_effect=page)
+    return exchange
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('size,pages', [(1000, 2), (1001, 2), (10000, 11)])
+async def test_paginated_history_starts_at_zero_and_finishes_with_no_truncation(size, pages):
+    exchange = paged_terminal_venue(size)
+    report = await reconcile_terminal_order(exchange, 'BTC/USDT', '42')
+    assert len(report['trades']) == size
+    assert report['trade_query']['pages'] == pages
+    assert report['trade_query']['complete_under_endpoint_contract'] is True
+    assert report['safe_to_replay'] is False
+    cursors = [call.args[0]['fromId'] for call in exchange.private_get_mytrades.await_args_list]
+    assert cursors == list(range(0, pages * 1000, 1000))
+    assert exchange.private_get_account.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_over_row_budget_never_returns_partial_reconciliation():
+    exchange = paged_terminal_venue(10001)
+    with pytest.raises(ReconciliationError, match='row budget'):
+        await reconcile_terminal_order(exchange, 'BTC/USDT', '42')
+    assert exchange.private_get_mytrades.await_count == 11
+    assert exchange.private_get_order.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault', ['repeat', 'reverse', 'oversized', 'network'])
+async def test_bad_later_page_cannot_complete_reconciliation(fault):
+    exchange = paged_terminal_venue(1001)
+    template = terminal_venue().private_get_mytrades.return_value[0]
+    first_page = [dict(template, id=i) for i in range(1000)]
+    if fault == 'repeat':
+        second = [dict(template, id=999)]
+    elif fault == 'reverse':
+        second = [dict(template, id=1001), dict(template, id=1000)]
+    elif fault == 'oversized':
+        second = [dict(template, id=i) for i in range(1000, 2001)]
+    else:
+        second = OSError('connection dropped')
+    exchange.private_get_mytrades = AsyncMock(side_effect=[first_page, second])
+    with pytest.raises((ReconciliationError, OSError)):
+        await reconcile_terminal_order(exchange, 'BTC/USDT', '42')
+    assert exchange.private_get_order.await_count == 1

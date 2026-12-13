@@ -40,7 +40,7 @@ def _canonical(report: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, A
         raise ReconciliationError('evidence must not assert replay or account authority')
     raw_order, raw_trades = report.get('order'), report.get('trades')
     if (not isinstance(raw_order, dict) or set(raw_order) != _ORDER_KEYS
-            or not isinstance(raw_trades, list) or len(raw_trades) >= 1000):
+            or not isinstance(raw_trades, list) or len(raw_trades) > 10000):
         raise ReconciliationError('invalid or capped evidence shape')
     order = dict(raw_order)
     symbol = order['symbol']
