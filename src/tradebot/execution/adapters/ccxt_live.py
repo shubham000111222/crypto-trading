@@ -61,6 +61,28 @@ def _status_of(raw: str | None) -> OrderStatus:
     return _STATUS_MAP[raw.lower()]
 
 
+def _venue_precision_step(raw: Any, mode: Any, fallback: Decimal) -> Decimal:
+    """CCXT constants: DECIMAL_PLACES=2, SIGNIFICANT_DIGITS=3, TICK_SIZE=4."""
+    if mode is None:
+        from ...data.feed import _precision_to_step
+
+        return _precision_to_step(raw, fallback)  # legacy absent-mode compatibility
+    if type(mode) is not int or mode not in (2, 4):
+        raise ValueError("unsupported venue precision mode")
+    if isinstance(raw, bool) or raw is None:
+        raise ValueError("missing or invalid venue precision")
+    value = D(str(raw))
+    if not value.is_finite():
+        raise ValueError("invalid venue precision")
+    if mode == 2:
+        if value != value.to_integral_value() or not ZERO <= value <= 18:
+            raise ValueError("unsupported decimal-place precision")
+        return Decimal(1).scaleb(-int(value))
+    if value <= ZERO:
+        raise ValueError("invalid venue tick precision")
+    return value
+
+
 class CcxtLiveAdapter(ExchangeAdapter):
     def __init__(
         self,
@@ -124,8 +146,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
         log.info('{"event":"live_adapter_connected","adapter":"%s"}', self.name)
 
     async def _load_rules(self) -> None:
-        from ...data.feed import _precision_to_step
-
+        precision_mode = getattr(self.exchange, "precisionMode", None)
         candidate_rules: dict[str, MarketRules] = {}
         for symbol in self.cfg.symbol_names():
             market = self.exchange.markets.get(symbol)
@@ -162,8 +183,8 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 raise ValueError("inverted venue quantity bounds")
             candidate_rules[symbol] = MarketRules(
                 symbol=symbol,
-                tick_size=_precision_to_step(precision.get("price"), D("0.01")),
-                lot_step=_precision_to_step(precision.get("amount"), D("0.0001")),
+                tick_size=_venue_precision_step(precision.get("price"), precision_mode, D("0.01")),
+                lot_step=_venue_precision_step(precision.get("amount"), precision_mode, D("0.0001")),
                 min_qty=amount_min,
                 min_notional=cost_min,
                 max_qty=maximum,

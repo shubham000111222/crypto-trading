@@ -1121,3 +1121,20 @@ def test_invalid_minimum_metadata_refuses_without_publishing_partial_rules(field
     with pytest.raises(ValueError, match='minimum metadata'):
         asyncio.run(adapter._load_rules())
     assert adapter.rules == previous
+
+
+@pytest.mark.parametrize('raw,mode,expected', [(1, 4, '1'), (2, 4, '2'), ('0.01', 4, '0.01'),
+                                             (0, 2, '1'), (2, 2, '0.01')])
+def test_declared_precision_mode_controls_integer_interpretation(raw, mode, expected):
+    from tradebot.execution.adapters.ccxt_live import _venue_precision_step
+
+    assert _venue_precision_step(raw, mode, Decimal('0.0001')) == Decimal(expected)
+
+
+@pytest.mark.parametrize('raw,mode', [(2, 3), (2, 99), (2, True), (None, 4), (True, 4),
+                                    ('NaN', 4), (0, 4), (-1, 2), ('1.5', 2), (19, 2)])
+def test_declared_unsupported_precision_refuses_instead_of_guessing(raw, mode):
+    from tradebot.execution.adapters.ccxt_live import _venue_precision_step
+
+    with pytest.raises(ValueError, match='precision'):
+        _venue_precision_step(raw, mode, Decimal('0.0001'))
