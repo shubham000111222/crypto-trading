@@ -208,3 +208,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Scalar order-fee representability checks; actual multi-asset commission application and authoritative callback fees remain unfinished (modeled callback fees unchanged).
 
 - [x] Detect observed fee corrections after delivered quantity via callback-accepted fee watermark; authoritative fee application/durable economic replay remains unfinished.
+
+- [x] Callback delivery-shape/failure containment for missing/asynchronous/nonacknowledging handlers; return shape is not durable exactly-once proof.

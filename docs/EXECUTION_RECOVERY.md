@@ -186,3 +186,9 @@ Order observation fee objects require explicit finite nonnegative cost. Positive
 ### Fee correction watermark
 
 Scalar cumulative fee observed at successful fill callback acceptance is retained in the adapter's process-local quantity/notional watermark set. A later same-positive-quantity changed fee refuses before cache mutation or direct emission; callback failure does not advance that fee watermark. This detects observed corrections, not actual fee accounting: emitted fees remain modeled, absent fee is not proven zero, terminal orders are not continuously polled, and process-local watermarks are not durable economic trade identities. Recovery must inspect private trades rather than fabricate a zero-quantity adjustment or clear a hold.
+
+## Fill callback delivery contract
+
+Positive adapter fills require a callable synchronous callback that returns None. Missing/noncallable handlers, returned coroutine/unexpected value and callback exceptions/interrupts hold entries and preserve delivery watermarks; initial immediate delivery failure leaves submission fence unresolved. A returned unstarted coroutine is closed without execution. The engine's enqueue_fill callback journals synchronously and returns None; this contract catches accidental async-def misconfiguration.
+
+A successful None return is only a local callback contract, not authenticated durable evidence. Callback side effects may happen before failure or before an unexpected return, and the adapter cannot undo a callback or an already scheduled task. Retrying an uncertain callback can duplicate economic activity across distinct journal IDs. Existing local retry mechanics do not establish exactly-once delivery or accounting; independent trade-ID reconciliation and crash-atomic application remain required. No hold is released automatically.

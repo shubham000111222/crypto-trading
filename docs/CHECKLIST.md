@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 2021 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2027 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -469,3 +469,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Refuse missing fee-object cost, positive nonquote/unknown currency, nonempty multi-fee arrays and decreasing cumulative scalar fee before cache mutation.
 
 - [x] Callback-accepted fee observation watermark; same-quantity fee changes fault/hold without invented zero-quantity adjustment or watermark advancement.
+
+- [x] Positive adapter fills require synchronous callable/None callback return; invalid delivery holds without watermark or submission-fence acknowledgement.

@@ -18,6 +18,7 @@ Safety choices baked in here:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import math
 from contextlib import suppress
 from decimal import Decimal, InvalidOperation
@@ -739,11 +740,22 @@ class CcxtLiveAdapter(ExchangeAdapter):
             expected_price=fresh.price,
             reason=fresh.reason,
         )
-        if self.on_fill is not None:
-            self.on_fill(fill)
-            self.seen_fills[cid] = quantity
-            self.seen_fill_notional[cid] = notional
-            self.seen_fill_fee[cid] = fresh.fee
+        try:
+            if not callable(self.on_fill):
+                raise PermanentExchangeError("positive fill requires a synchronous journal callback")
+            result = self.on_fill(fill)
+            if result is not None:
+                # Calling async def only creates a coroutine; it has not journaled
+                # anything. Close that unstarted coroutine without running it.
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise PermanentExchangeError("fill callback did not synchronously acknowledge journaling")
+        except BaseException:
+            self._hold_interrupted_order(cid)
+            raise
+        self.seen_fills[cid] = quantity
+        self.seen_fill_notional[cid] = notional
+        self.seen_fill_fee[cid] = fresh.fee
 
     # --- helpers ----------------------------------------------------------
     def _translate(self, exc: Exception) -> Exception:

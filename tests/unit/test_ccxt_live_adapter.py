@@ -1532,3 +1532,45 @@ def test_failed_callback_does_not_advance_fee_observation_watermark():
     asyncio.run(adapter.drain_pending())
     assert adapter.seen_fill_fee[order.client_order_id] == Decimal('0.01')
     assert len(fills) == 1
+
+
+@pytest.mark.parametrize('handler', ['missing', 'not-callable', 'async', 'returns-value', 'raises'])
+def test_positive_fill_requires_synchronous_callback_acceptance_before_watermarks(handler):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status='canceled', filled='0.001', average='100')
+    ran = []
+
+    async def asynchronous(fill):
+        ran.append(fill)
+
+    def raises(fill):
+        raise OSError('journal did not acknowledge')
+
+    adapter.on_fill = {'missing': None, 'not-callable': False, 'async': asynchronous,
+                       'returns-value': lambda fill: True, 'raises': raises}[handler]
+    with pytest.raises((PermanentExchangeError, OSError)):
+        asyncio.run(adapter.drain_pending())
+    assert not ran
+    assert adapter.seen_fills[order.client_order_id] == 0
+    assert order.client_order_id not in adapter.seen_fill_notional
+    assert order.client_order_id not in adapter.seen_fill_fee
+    assert adapter.killswitch.store.has_execution_observation_fault()
+    assert not adapter.killswitch.can_open_entries()
+
+
+def test_initial_positive_fill_without_callback_retains_submission_fence(monkeypatch):
+    adapter, exchange = adapter_with()
+    original = exchange.create_order
+
+    async def filled(*args, **kwargs):
+        response = await original(*args, **kwargs)
+        return response | {'status': 'canceled', 'filled': '0.001', 'average': '100'}
+
+    monkeypatch.setattr(exchange, 'create_order', filled)
+    with pytest.raises(PermanentExchangeError, match='synchronous journal callback'):
+        asyncio.run(adapter.place_order(request()))
+    assert len(exchange.created) == 1
+    assert adapter.killswitch.store.has_pending_submission()
+    assert adapter.killswitch.store.has_execution_observation_fault()
+    assert adapter.seen_fills['tb-abc123'] == 0
