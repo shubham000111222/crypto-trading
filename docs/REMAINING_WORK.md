@@ -162,3 +162,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Per-terminal-order private trade pagination up to10000 rows with explicit fromId=0, monotonic cursors and bounded whole-operation deadline; no silent recent-tail acceptance.
 - [ ] Account-wide discovery/coverage, active/protective orders and balances/external activity still require independent reconciliation; per-order pagination is not global coverage.
+
+- [x] Private Binance balances/openOrders inventory preserves free/locked and protection fields, repeated-read stability and UID identity; venue-inventory CLI is read-only.
+- [ ] Bind inventory/protective orders to current local lifecycles/ownership and reconcile cash/history; repeated matching private reads are not an atomic snapshot or reset authority.

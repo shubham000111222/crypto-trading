@@ -60,3 +60,15 @@ This trusts the configured CCXT private connection and endpoint responses; a Pyt
 ### Pagination contract
 
 Implementation follows Binance's documented `symbol + orderId + fromId` parameter combination, with inclusive fromId: [Account trade list](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md#account-trade-list-user_data). The first request explicitly uses zero because omitted fromId returns recent trades rather than establishing the beginning of order history. Numeric gaps are allowed; repeated/out-of-order IDs are not. Exactly10000 trades requires an eleventh empty completion page. Matching terminal totals and stable UID/order checks remain mandatory even after pagination completes. A short page is completeness only under the configured endpoint's contract, not independent proof of exchange retention/history correctness. Registry retention accepts at most10000 trades atomically. No partial history is retained as a completed report.
+
+## Private account inventory
+
+PowerShell (read-only, no DB mutation):
+
+```powershell
+python -m tradebot venue-inventory --mode testnet
+```
+
+Binance spot inventory queries private account/openOrders/openOrders/account within45 seconds overall (10 seconds per request). It requires the same positive private account UID on both account reads. Free and locked amounts, total, account-wide venue symbols, client/exchange order identities, side/type/status, original/executed/remaining quantity, limit price and fixed conditional trigger are preserved. Duplicate assets/orders/client identities, inconsistent quantities/status, missing fixed triggers, unsupported venue trailing orders and capped/malformed inventories refuse. Balances and order ordering/decimal spellings are canonicalized before comparing reads.
+
+Changed balances/orders are explicitly flagged via balances_stable/orders_stable=false; UID changes refuse. Even identical reads always report atomic_snapshot=false, account_reconciled=false and safe_to_clear_hold=false. Reads are separate; changes can occur and reverse between them. The unpaginated private openOrders endpoint's return is not independent completeness proof, nor does this discover historical filled/canceled orders or all conditional/algo mechanisms on every venue. A matching balance does not identify which strategy owns it. No stop coverage, balance ownership, local-state comparison or cash reconciliation is inferred. This is input for later reconciliation, not a recovery release workflow. Raw private transport errors are not printed by the CLI.

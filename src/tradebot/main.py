@@ -353,6 +353,35 @@ def cmd_venue_observe(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_venue_inventory(args: argparse.Namespace) -> int:
+    """Collect private spot inventory without local mutation or reset authority."""
+    from .data.hub import MarketData
+    from .execution.account_inventory import collect_account_inventory
+    from .execution.adapters.ccxt_live import CcxtLiveAdapter
+
+    cfg = _config(args)
+    if cfg.mode not in (Mode.LIVE, Mode.TESTNET):
+        print("venue-inventory requires live/testnet mode", file=sys.stderr)
+        return 2
+
+    async def collect() -> dict[str, Any]:
+        clock = Clock()
+        adapter = CcxtLiveAdapter(cfg, MarketData(cfg.symbol_names()), clock, testnet=cfg.mode is Mode.TESTNET)
+        try:
+            await adapter.connect()
+            return await collect_account_inventory(adapter.exchange, mode=cfg.mode.value, clock=clock)
+        finally:
+            await adapter.close()
+
+    try:
+        result = asyncio.run(collect())
+    except Exception:  # noqa: BLE001 - do not expose credentials/private endpoint error payloads
+        print("private inventory unavailable or invalid; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
 def cmd_order_evidence(args: argparse.Namespace) -> int:
     """Query private terminal-order trades without changing local accounting or holds."""
     from .data.hub import MarketData
@@ -1087,6 +1116,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     venue_observe = sub.add_parser("venue-observe", help="read venue balances and open orders (not reset or safety evidence)")
     venue_observe.add_argument("--compare-local", action="store_true", help="diagnose differences against local DB (read-only)")
+
+    sub.add_parser("venue-inventory", help="private Binance spot balances/open orders (no reset authority)")
 
     order_evidence = sub.add_parser("order-evidence", help="private Binance terminal-order/trade evidence (no replay/reset)")
     order_evidence.add_argument("--symbol", required=True)
@@ -3048,6 +3079,7 @@ def main(argv: list[str] | None = None) -> int:
         "live-check": cmd_live_check,
         "venue-observe": cmd_venue_observe,
         "order-evidence": cmd_order_evidence,
+        "venue-inventory": cmd_venue_inventory,
         "pending-submissions": cmd_pending_submissions,
         "pending-fills": cmd_pending_fills,
         "status": cmd_status,

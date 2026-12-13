@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1819 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1839 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -427,3 +427,6 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [ ] Independently verify endpoint/environment provenance and live/testnet behavior; UID binding is not global account reconciliation or signed replay authority.
 
 - [x] Paginate terminal-order trades from inclusive fromId=0 with strict cursor/row/page/whole-operation budgets; refuse incomplete histories and retain multi-page evidence atomically.
+
+- [x] Read-only private Binance spot inventory with stable UID bracketing, repeated balance/open-order comparison and full fixed-trigger order quantities; no atomic/release claim.
+- [ ] Compare inventory to durable local strategy ownership, cash and protection bindings plus complete history before authoritative reconciliation.
