@@ -316,6 +316,12 @@ class CcxtLiveAdapter(ExchangeAdapter):
         except Exception as exc:  # noqa: BLE001
             raise self._translate(exc) from exc
 
+        venue_id = raw.get("id") if isinstance(raw, dict) else None
+        if (isinstance(venue_id, bool) or not isinstance(venue_id, (str, int))
+                or (isinstance(venue_id, str) and not venue_id.strip())
+                or (isinstance(venue_id, int) and venue_id < 0)):
+            self.killswitch.latch_execution_observation_fault(request.client_order_id)
+            raise PermanentExchangeError("submission returned invalid venue order identity")
         order = Order(
             client_order_id=request.client_order_id,
             symbol=request.symbol,
@@ -329,7 +335,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
             signal_id=request.signal_id,
             reduce_only=request.reduce_only,
             reason=request.reason,
-            exchange_order_id=str(raw.get("id") or "") if isinstance(raw, dict) else "",
+            exchange_order_id=str(venue_id),
             filled_qty=ZERO,
             avg_fill_price=ZERO,
             created_at=self.clock.now(),

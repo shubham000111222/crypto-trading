@@ -751,10 +751,15 @@ def test_malformed_create_response_retains_identity_without_resubmission(payload
     exchange.create_order = malformed
     fills: list[Any] = []
     adapter.on_fill = fills.append
-    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill'):
+    with pytest.raises(PermanentExchangeError, match='invalid cumulative fill|invalid venue order identity'):
         asyncio.run(adapter.place_order(request()))
     assert len(exchange.created) == 1
     assert not fills
+    if payload is None:
+        assert 'tb-abc123' not in adapter.orders
+        assert adapter.killswitch.store.has_pending_submission()
+        assert not adapter.killswitch.can_open_entries()
+        return
     cached = adapter.orders['tb-abc123']
     assert cached.status.is_open and cached.filled_qty == 0
     assert asyncio.run(adapter.place_order(request())) is cached
@@ -982,3 +987,22 @@ def test_observed_identity_mismatch_never_mutates_cached_order(change):
         adapter._apply_order_observation(order, raw)
     assert order == before
     assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('identifier', [None, '', '  ', True, {}, [], -1, 1.5])
+def test_creation_requires_usable_venue_order_id_and_retains_submission(identifier):
+    adapter, exchange = adapter_with()
+    original = exchange.create_order
+
+    async def malformed(*args, **kwargs):
+        raw = await original(*args, **kwargs)
+        raw['id'] = identifier
+        return raw
+
+    exchange.create_order = malformed
+    with pytest.raises(PermanentExchangeError, match='invalid venue order identity'):
+        asyncio.run(adapter.place_order(request()))
+    assert 'tb-abc123' not in adapter.orders
+    assert adapter.killswitch.store.has_pending_submission()
+    assert not adapter.killswitch.can_open_entries()
+    assert len(exchange.created) == 1
