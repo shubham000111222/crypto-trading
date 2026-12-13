@@ -45,7 +45,7 @@ from .core.models import (
     Signal,
     Trade,
 )
-from .core.money import ZERO, D, round_qty, to_str
+from .core.money import ZERO, D, round_price, round_qty, to_str
 from .core.store import Store
 from .data.feed import BaseFeed, make_feed
 from .data.hub import MarketData
@@ -1020,6 +1020,18 @@ class Engine:
             self.store.latch_execution_observation_fault(pos.stop_order_id)
             raise ValueError("existing protection requires reconciliation before replacement")
         try:
+            rules = self.adapter.get_market_rules(pos.symbol)
+            if (not isinstance(rules.tick_size, Decimal) or not rules.tick_size.is_finite()
+                    or rules.tick_size <= ZERO or not isinstance(rules.lot_step, Decimal)
+                    or not rules.lot_step.is_finite() or rules.lot_step <= ZERO):
+                raise ValueError("invalid protective price/quantity grid")
+            if (round_qty(pos.qty, rules.lot_step) != pos.qty
+                    or not rules.min_qty <= pos.qty <= rules.max_qty):
+                raise ValueError("full protective quantity cannot be represented on venue grid")
+            trigger = round_price(pos.effective_stop, rules.tick_size, "sell")
+            if trigger > pos.stop:
+                pos.stop = trigger
+                self.store.save_position(pos)
             intent = self.store.next_exit_intent()
             request = OrderRequest(
                 tag=f"protection:{intent}",
@@ -1027,7 +1039,7 @@ class Engine:
                 side=Side.SELL,
                 qty=pos.qty,
                 type=OrderType.STOP_MARKET,
-                stop_price=pos.stop,
+                stop_price=trigger,
                 strategy=pos.strategy,
                 reduce_only=True,
                 reason="protective stop",

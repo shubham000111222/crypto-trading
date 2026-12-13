@@ -626,7 +626,7 @@ async def test_protection_has_distinct_durable_bound_intent_before_placement(eng
     from tradebot.core.models import Position
 
     pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
-                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+                   stop=Decimal('90.001'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
     engine.store.save_position(pos)
     requests = []
 
@@ -643,7 +643,7 @@ async def test_protection_has_distinct_durable_bound_intent_before_placement(eng
                      stop_price=request.stop_price, reduce_only=True, status=OrderStatus.SUBMITTED)
 
     original = engine.adapter
-    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place)
+    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place, get_market_rules=original.get_market_rules)
     # Isolate order serialization from placement ordering; this is not a venue test.
     from unittest.mock import patch
 
@@ -653,6 +653,10 @@ async def test_protection_has_distinct_durable_bound_intent_before_placement(eng
             assert not engine.store.has_pending_submission()
             with pytest.raises(ValueError, match='existing protection'):
                 await engine._ensure_protection(pos)
+        assert requests[0].stop_price >= Decimal('90.001')
+        rules = original.get_market_rules(pos.symbol)
+        assert requests[0].stop_price % rules.tick_size == 0
+        assert engine.store.open_positions()[0].stop == requests[0].stop_price
         assert len(requests) == 1
         assert not engine.killswitch.can_open_entries()
         assert all(request.reduce_only for request in requests)
@@ -794,7 +798,7 @@ async def test_cancel_journal_is_retained_until_exit_submission_returns_order(en
     assert engine.store.open_positions()[0].stop_order_id is None
 
 
-@pytest.mark.parametrize('fault', ['wrong-id', 'rejected', 'wrong-quantity', 'exception', 'save-failed'])
+@pytest.mark.parametrize('fault', ['wrong-id', 'rejected', 'wrong-quantity', 'exception', 'save-failed', 'off-grid-quantity'])
 async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(engine, monkeypatch, fault):
     from decimal import Decimal
     from types import SimpleNamespace
@@ -803,9 +807,13 @@ async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(e
 
     pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
                    stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+    if fault == 'off-grid-quantity':
+        pos.qty = Decimal('1.000000000001')
     engine.store.save_position(pos)
 
     async def place(request):
+        if fault == 'off-grid-quantity':
+            pytest.fail('unrepresentable full protection quantity reached placement')
         assert engine.store.has_pending_submission()
         if fault == 'exception':
             raise OSError('ambiguous venue response')
@@ -825,7 +833,7 @@ async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(e
         monkeypatch.setattr(engine.store, 'save_position', fail_save)
         monkeypatch.setattr(engine.store, 'upsert_order', lambda *args: None)
     original = engine.adapter
-    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place)
+    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place, get_market_rules=original.get_market_rules)
     monkeypatch.setattr(engine, '_exit_position', forbidden)
     try:
         with pytest.raises((ValueError, OSError)):
@@ -833,7 +841,7 @@ async def test_ambiguous_protection_never_claims_protected_or_blindly_flattens(e
         if fault != 'save-failed':
             assert pos.stop_order_id is None
         assert engine.store.has_execution_observation_fault()
-        assert engine.store.has_pending_submission()
+        assert engine.store.has_pending_submission() is (fault != 'off-grid-quantity')
         assert not engine.killswitch.can_open_entries()
     finally:
         engine.adapter = original

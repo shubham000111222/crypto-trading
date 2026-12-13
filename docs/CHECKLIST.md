@@ -406,3 +406,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Publish market-rule reload only after all symbols validate; strict minimum metadata and bound ordering preserve previous snapshot on failure.
 
 - [x] Respect declared CCXT decimal-place vs tick-size precision; refuse unsupported significant-digit/unknown modes. Absent-mode legacy compatibility remains unverified.
+
+- [x] Engine protection ceiling-quantizes effective long stop, persists strengthening and refuses unrepresentable full quantity instead of partial coverage. Last full1730/2 plus health75 including new regression.
