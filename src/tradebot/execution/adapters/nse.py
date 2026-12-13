@@ -11,7 +11,9 @@ Four decisions worth stating:
 * **A client order id is a tag.** Kite has no idempotent client id. `tag` accepts twenty
   characters, so the request's id goes there and every place is preceded by a lookup:
   if an order with this tag is already live, that order is returned instead of a second
-  one being sent. A retry after a timeout cannot double a position.
+  one being sent. This lookup is not an atomic/idempotent broker submission primitive;
+  timeout races, truncated-tag collisions and incomplete lookup visibility can still
+  duplicate exposure. Do not treat it as verified recovery or safe live retry authority.
 * **Rejections are refused locally first.** Tick size, lot step, minimum quantity and the
   day's circuit band are checked against `Instrument` before any HTTP call. A band
   rejection from the broker arrives after the order has been counted; a local one never

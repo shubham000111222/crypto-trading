@@ -1,5 +1,7 @@
 # Build plan §20–21: self-healing and self-sustaining
 
+> **Current audit (2026-11-02):** historical green labels below describe component/local test milestones, not complete venue verification or operational acceptance. Authoritative reconciliation, global crash-atomic accounting and authenticated recovery remain unfinished; live/testnet automated restart and promotion are not certified. See [REPO_AUDIT.md](REPO_AUDIT.md) and the consolidated [REMAINING_WORK.md](REMAINING_WORK.md).
+
 Companion to the main build plan's sections 20 (self-healing, R29) and 21
 (self-sustaining, R30). This file is the **status sheet**: what each requirement needs,
 what exists today, and the order the rest lands in. Working-branch changes are explicitly labelled and are not yet merged. The consolidated

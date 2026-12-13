@@ -1,9 +1,11 @@
 # tradebot
 
-A paper-first, live-ready crypto trading system: real-time multi-coin market data,
+A paper-first crypto trading and research system: real-time multi-coin market data,
 rule-based strategies, a 17-check risk engine with a four-level kill switch, a
-paper exchange that is deliberately pessimistic, an audit-grade ledger, daily
+paper exchange that is deliberately pessimistic, a Decimal accounting ledger, daily
 reports with tax records, and a local dashboard.
+
+**Not live-ready:** authoritative reconciliation, crash-atomic live accounting and authenticated recovery remain incomplete. Local tests do not certify exchange behavior or profitability. See the current [repository audit](docs/REPO_AUDIT.md) and [remaining work](docs/REMAINING_WORK.md).
 
 The point of the project is **engineering correctness, not a promise of profit**.
 Every number it prints comes from a recorded run; strategies that fail validation
