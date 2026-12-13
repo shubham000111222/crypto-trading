@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 2061 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2075 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -481,3 +481,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Terminal audit permanent/missing-result failures latch original-guard hold before propagating; cancellation and backward-clock refusal regression tested. No automatic hold release.
 
 - [x] Explicit cumulative quote cost must be finite/nonnegative and exactly match filled quantity × average before cache/callback acceptance; unavailable cost remains unknown.
+
+- [x] Explicit order amount/remaining metadata must match cached quantity and quantity minus cumulative fills, including canceled partials and immediate submission responses.

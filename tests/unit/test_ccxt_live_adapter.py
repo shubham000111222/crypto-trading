@@ -1806,3 +1806,52 @@ def test_matching_or_unavailable_cumulative_cost_preserves_existing_fill_contrac
     asyncio.run(adapter.drain_pending())
     assert len(fills) == 1
     assert adapter.seen_fill_notional[request().client_order_id] == Decimal('0.1')
+
+
+@pytest.mark.parametrize('field,value', [
+    ('amount', '1'), ('amount', '0'), ('amount', '-1'), ('amount', True),
+    ('amount', 'NaN'), ('amount', {}), ('remaining', '0'), ('remaining', '-1'),
+    ('remaining', 'Infinity'), ('remaining', False), ('remaining', []),
+])
+def test_explicit_amount_remaining_contradictions_refuse_without_mutation(field, value):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    fills = []
+    adapter.on_fill = fills.append
+    exchange.order_state['x1'].update(status='open', filled='0.001', average='100')
+    exchange.order_state['x1'][field] = value
+    with pytest.raises(PermanentExchangeError):
+        asyncio.run(adapter.drain_pending())
+    assert order.filled_qty == 0
+    assert fills == []
+    assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('terminal', [False, True])
+def test_matching_quantity_metadata_accepts_open_or_canceled_partial(terminal):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    fills = []
+    adapter.on_fill = fills.append
+    exchange.order_state['x1'].update(status='canceled' if terminal else 'open', filled='0.001',
+                                     average='100', amount=str(order.qty), remaining=str(order.qty - Decimal('0.001')))
+    asyncio.run(adapter.drain_pending())
+    assert len(fills) == 1
+    assert order.filled_qty == Decimal('0.001')
+
+
+def test_immediate_submission_quantity_contradiction_retains_submission_fence(monkeypatch):
+    adapter, exchange = adapter_with()
+    original = exchange.create_order
+
+    async def create(*args, **kwargs):
+        raw = await original(*args, **kwargs)
+        return raw | {'amount': '123'}
+
+    monkeypatch.setattr(exchange, 'create_order', create)
+    with pytest.raises(PermanentExchangeError):
+        asyncio.run(adapter.place_order(request()))
+    assert adapter.killswitch.store.has_pending_submission()
+    assert not adapter.killswitch.can_open_entries()
+    assert len(exchange.created) == 1
+    assert adapter.orders[request().client_order_id].filled_qty == 0

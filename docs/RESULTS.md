@@ -1020,3 +1020,7 @@ Permanent lookup errors (including OrderNotFound), missing tracked results and a
 ## Explicit cumulative quote-cost consistency
 
 Observation parsing now validates non-null cost type, finiteness/nonnegativity and exact equality to filled×average before cached mutation or callback. Thirteen cases cover contradictory/negative/nonfinite/boolean/structured values, zero-fill/zero-cost contradictions, matching string/Decimal/float values and unavailable cost. Full **2061 passed, 2 skipped, 2 warnings**,122.66s; Ruff/mypy118 clean. Strict equality deliberately holds rounded-but-inconsistent venue summaries rather than choosing an economic source; private trade reconciliation is still needed. Missing/null cost is not proof of authoritative quote notional.
+
+## Explicit amount and remaining-quantity consistency
+
+Non-null amount/remaining must be numeric, finite, nonnegative and exactly equal cached quantity/quantity minus observed fills respectively. Fourteen cases exercise malformed/contradictory metadata, accepted open/canceled partials and immediate submission mismatch preserving the durable intent fence. Full **2075 passed, 2 skipped, 2 warnings**,121.26s; Ruff/mypy118 clean. These fields are optional observation consistency checks, not authenticated identity, independent execution quantity proof or recovery authority. Venue-specific canceled-remaining conventions differing from CCXT arithmetic conservatively refuse.

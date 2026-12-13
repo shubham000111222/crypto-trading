@@ -613,6 +613,15 @@ class CcxtLiveAdapter(ExchangeAdapter):
                     or status in (OrderStatus.NEW, OrderStatus.REJECTED) and filled != ZERO
                     or status is OrderStatus.SUBMITTED and filled == order.qty):
                 raise ValueError("order status contradicts cumulative quantity")
+            for field, expected_quantity in (("amount", order.qty), ("remaining", order.qty - filled)):
+                value = raw.get(field)
+                if value is None:
+                    continue  # Unavailable metadata is not affirmative proof.
+                if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+                    raise ValueError("invalid order quantity metadata")
+                parsed = D(str(value))
+                if not parsed.is_finite() or parsed < ZERO or parsed != expected_quantity:
+                    raise ValueError("order quantity metadata contradicts cached order or fills")
             # CCXT generic open can describe a partially filled order. Preserve
             # its economics rather than interpreting open as necessarily unfilled.
             if status is OrderStatus.SUBMITTED and filled > ZERO:
