@@ -117,6 +117,7 @@ class CcxtLiveAdapter(ExchangeAdapter):
         self.seen_fills: dict[str, Decimal] = {}
         self.seen_fill_notional: dict[str, Decimal] = {}
         self.seen_fill_fee: dict[str, Decimal] = {}
+        self._delivering_fills: set[str] = set()
         self.on_fill: Any = None
         self.quote = config.settings.quote_currency
         self._key_permissions: dict[str, Any] | None = None
@@ -703,6 +704,8 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 self.killswitch.latch_execution_observation_fault(cid)
             raise PermanentExchangeError(f"invalid cumulative fill for {cid}: {reason}")
 
+        if cid in self._delivering_fills:
+            invalid("re-entrant fill delivery for same order")
         quantity = fresh.filled_qty
         if not quantity.is_finite() or quantity < already or quantity > fresh.qty:
             invalid("nonfinite, regressing or excessive quantity")
@@ -740,6 +743,9 @@ class CcxtLiveAdapter(ExchangeAdapter):
             expected_price=fresh.price,
             reason=fresh.reason,
         )
+        delivery_state = (fresh.client_order_id, fresh.symbol, fresh.strategy, fresh.side, fresh.type,
+                          fresh.qty, fresh.filled_qty, fresh.avg_fill_price, fresh.fee, fresh.status)
+        self._delivering_fills.add(cid)
         try:
             if not callable(self.on_fill):
                 raise PermanentExchangeError("positive fill requires a synchronous journal callback")
@@ -750,9 +756,14 @@ class CcxtLiveAdapter(ExchangeAdapter):
                 if inspect.iscoroutine(result):
                     result.close()
                 raise PermanentExchangeError("fill callback did not synchronously acknowledge journaling")
+            if delivery_state != (fresh.client_order_id, fresh.symbol, fresh.strategy, fresh.side, fresh.type,
+                                  fresh.qty, fresh.filled_qty, fresh.avg_fill_price, fresh.fee, fresh.status):
+                raise PermanentExchangeError("fill callback changed observed order during delivery")
         except BaseException:
             self._hold_interrupted_order(cid)
             raise
+        finally:
+            self._delivering_fills.discard(cid)
         self.seen_fills[cid] = quantity
         self.seen_fill_notional[cid] = notional
         self.seen_fill_fee[cid] = fresh.fee

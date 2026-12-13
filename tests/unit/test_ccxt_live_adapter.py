@@ -1574,3 +1574,41 @@ def test_initial_positive_fill_without_callback_retains_submission_fence(monkeyp
     assert adapter.killswitch.store.has_pending_submission()
     assert adapter.killswitch.store.has_execution_observation_fault()
     assert adapter.seen_fills['tb-abc123'] == 0
+
+
+def test_reentrant_same_order_fill_delivery_never_invokes_callback_twice():
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status='canceled', filled='0.001', average='100')
+    calls = []
+
+    def reentrant(fill):
+        calls.append(fill)
+        adapter._emit_observed_fill(order.client_order_id, order)
+
+    adapter.on_fill = reentrant
+    with pytest.raises(PermanentExchangeError, match='re-entrant'):
+        asyncio.run(adapter.drain_pending())
+    assert len(calls) == 1
+    assert adapter.seen_fills[order.client_order_id] == 0
+    assert not adapter._delivering_fills
+    assert not adapter.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('field,value', [('fee', Decimal('0.01')), ('filled_qty', Decimal('0.002')),
+                                        ('symbol', 'ETH/USDT'), ('status', OrderStatus.FILLED)])
+def test_callback_mutation_cannot_silently_acknowledge_different_observed_state(field, value):
+    adapter, exchange = adapter_with()
+    order = asyncio.run(adapter.place_order(request()))
+    exchange.order_state['x1'].update(status='canceled', filled='0.001', average='100')
+
+    def mutate(fill):
+        setattr(order, field, value)
+
+    adapter.on_fill = mutate
+    with pytest.raises(PermanentExchangeError, match='changed observed order'):
+        asyncio.run(adapter.drain_pending())
+    assert adapter.seen_fills['tb-abc123'] == 0
+    assert 'tb-abc123' not in adapter.seen_fill_fee
+    assert not adapter._delivering_fills
+    assert adapter.killswitch.store.has_execution_observation_fault()
