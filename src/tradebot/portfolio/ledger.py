@@ -7,7 +7,7 @@ two; they must never silently diverge.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -133,10 +133,36 @@ class Ledger:
                        for v in (fill.price, fill.qty))
                 or not isinstance(fill.fee, Decimal) or not fill.fee.is_finite() or fill.fee < ZERO):
             raise ValueError("invalid ledger fill identity, timestamp or monetary values")
-        if fill.side is Side.BUY:
-            self._apply_buy(fill, plan)
-            return None
-        return self._apply_sell(fill, mark_price)
+        key = (fill.symbol, fill.strategy)
+        original = self.positions.get(key)
+        saved_position = replace(original) if original is not None else None
+        totals = (self.cash, self.fees_paid, self.gross_sales, self.tds_paid, self.realized_pnl)
+        closed_count = len(self.closed_trades)
+        try:
+            result = None
+            if fill.side is Side.BUY:
+                self._apply_buy(fill, plan)
+            else:
+                result = self._apply_sell(fill, mark_price)
+            values = [self.cash, self.fees_paid, self.gross_sales, self.tds_paid, self.realized_pnl]
+            affected = self.positions.get(key) or original
+            if affected is not None:
+                values.extend(value for item in fields(affected)
+                              if isinstance(value := getattr(affected, item.name), Decimal))
+            if any(not value.is_finite() for value in values):
+                raise ValueError("nonfinite derived ledger state")
+            return result
+        except Exception:
+            self.cash, self.fees_paid, self.gross_sales, self.tds_paid, self.realized_pnl = totals
+            del self.closed_trades[closed_count:]
+            if original is None:
+                self.positions.pop(key, None)
+            else:
+                assert saved_position is not None
+                for item in fields(original):
+                    setattr(original, item.name, getattr(saved_position, item.name))
+                self.positions[key] = original
+            raise
 
     def _apply_buy(self, fill: Fill, plan: EntryPlan | None) -> None:
         key = (fill.symbol, fill.strategy)
