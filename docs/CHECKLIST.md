@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1970 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1978 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -452,3 +452,6 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [ ] Independent signed provenance/freshness/coverage approval and crash-atomic applied accounting still required; receipt hash is not a recovery approval.
 
 - [x] Read-only bounded receipt hash/canonical/index/report/account-binding/order/trade consistency verifier and scan-receipt CLI; no provenance/freshness/recovery approval claim.
+
+- [x] Store transaction rollback covers interrupts and COMMIT failures; rollback-failed connections retired, postcommit ambiguity propagated; actual subprocess before/after commit recovery tests.
+- [ ] Apply complete position/cash/risk/fill state within crash-safe durable transaction; sandbox transaction tests do not establish global accounting or power-loss/Windows acceptance.

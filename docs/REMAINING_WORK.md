@@ -189,3 +189,6 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 
 - [x] Inspect retained scan receipt and referenced economic registry evidence consistently in one read-only bounded snapshot, refusing corruption/missing data without migration or release.
 - [ ] Independent freshness/provenance/coverage approval, verified baseline/external flows and crash-atomic accounting application remain unfinished.
+
+- [x] Harden SQLite transaction interrupt/commit/rollback failure handling; real subprocess before/after COMMIT recovery tested locally without partial small-transaction state.
+- [ ] Global fill/position/risk/cash atomic application, in-memory rebuild and authenticated recovery still require implementation; power-loss/actual deployment acceptance remains external.

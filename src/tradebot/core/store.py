@@ -318,11 +318,21 @@ class Store:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
                 self._conn.execute("COMMIT")
+            except BaseException:
+                # Interrupt/cancellation and deferred-constraint commit failures
+                # must not leave a transaction open for later unrelated writes.
+                # If COMMIT already took effect, its outcome remains ambiguous to
+                # the caller; never manufacture an automatic retry here.
+                try:
+                    if self._conn.in_transaction:
+                        self._conn.execute("ROLLBACK")
+                except BaseException:
+                    # Preserve the original failure, but retire a connection whose
+                    # transaction state cannot be safely restored.
+                    with suppress(sqlite3.Error):
+                        self._conn.close()
+                raise
 
     def _exec(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:
