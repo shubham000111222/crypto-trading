@@ -533,3 +533,26 @@ async def test_empty_blocker_change_is_informational_not_resume_authority(engine
     empty = next(row for row in rows if not row['payload']['reasons'])
     assert empty['level'] == 'INFO'
     assert empty['payload']['entry_authorized'] is False
+
+
+async def test_stale_fill_position_refuses_before_ledger_mutation(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Position, Side
+
+    stale = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                     stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'),
+                     opened_at=START, persisted_id=99999)
+    fill = Fill(order_id='stale', symbol=stale.symbol, strategy=stale.strategy, side=Side.SELL,
+                price=Decimal('100'), qty=Decimal('1'), fee=Decimal('0'), ts=START)
+    monkeypatch.setattr(engine.ledger, 'get', lambda *args: stale)
+
+    def forbidden(*args):
+        pytest.fail('ledger mutation reached despite stale position identity')
+
+    monkeypatch.setattr(engine.ledger, 'on_fill', forbidden)
+    before_cash = engine.ledger.cash
+    with pytest.raises(ValueError, match='identity'):
+        await engine._on_fill(fill, pending_id='unresolved')
+    assert engine.ledger.cash == before_cash and stale.qty == Decimal('1')
+    assert not engine.killswitch.can_open_entries()

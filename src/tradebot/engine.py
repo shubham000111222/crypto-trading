@@ -872,6 +872,12 @@ class Engine:
         key = (fill.symbol, fill.strategy)
         pos_before = self.ledger.get(fill.symbol, fill.strategy)
         qty_before = pos_before.qty if pos_before else ZERO
+        if pos_before is not None:
+            try:
+                self.store.require_open_position_identity(pos_before)
+            except Exception:  # noqa: BLE001 - uncertain identity must not mutate the ledger
+                self.killswitch.latch_local_entry_hold()
+                raise
         order = self.om.adapter_orders().get(fill.order_id)
         if order is not None:
             self.store.upsert_order(order)

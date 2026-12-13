@@ -1029,6 +1029,22 @@ class Store:
         return {r["status"]: int(r["c"]) for r in rows}
 
     # --- positions --------------------------------------------------------
+    def require_open_position_identity(self, pos: Position) -> None:
+        """Check a bound local lifecycle before in-memory mutation.
+
+        This read is not a transaction spanning ledger and fill application; callers
+        must still use identity-bound persistence and retain unresolved fill holds.
+        """
+        if type(pos.persisted_id) is not int or pos.persisted_id <= 0:
+            raise ValueError("position requires a persisted identity")
+        row = self._query(
+            "SELECT id FROM positions WHERE id=? AND symbol=? AND strategy=? AND opened_at=? "
+            "AND closed_at IS NULL",
+            (pos.persisted_id, pos.symbol, pos.strategy, iso(pos.opened_at)),
+        )
+        if not row:
+            raise ValueError("position identity missing or changed")
+
     def save_position(self, pos: Position) -> int:
         payload = json.dumps(_position_payload(pos), default=str)
         with self.transaction() as conn:

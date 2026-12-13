@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1544 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 1545 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -338,3 +338,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Bind saved/loaded Position objects to local SQLite row IDs; refuse stale update/reinsertion and bound same-timestamp ABA close. Legacy unbound and symbol-only mutations remain open.
 
 - [x] Engine trailing-stop writes require saved position identity; transaction checks expected ID and audit includes actual ID. Legacy optional-ID direct callers remain.
+
+- [x] Pre-fill check validates existing local position lifecycle before ledger mutation; stale/read-failed identity holds entries. Full-suite1545 plus subsequently added passing engine regression; atomicity/order-to-position binding remains open.

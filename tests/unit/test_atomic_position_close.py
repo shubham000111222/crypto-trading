@@ -152,3 +152,26 @@ def test_bound_position_id_prevents_same_timestamp_aba_close():
         assert store.open_positions()[0].persisted_id == newer.persisted_id
     finally:
         store.close()
+
+
+def test_pre_fill_identity_check_refuses_unbound_closed_and_replaced_lifecycles():
+    from dataclasses import replace
+
+    store = Store(':memory:')
+    try:
+        old = position()
+        with pytest.raises(ValueError, match='persisted identity'):
+            store.require_open_position_identity(old)
+        store.save_position(old)
+        store.require_open_position_identity(old)
+        close(store, replace(old, qty=D('0')))
+        with pytest.raises(ValueError, match='missing or changed'):
+            store.require_open_position_identity(old)
+        replacement = position()
+        store.save_position(replacement)
+        with pytest.raises(ValueError, match='missing or changed'):
+            store.require_open_position_identity(old)
+        store.require_open_position_identity(replacement)
+        assert store.open_positions()[0].qty == D('1')
+    finally:
+        store.close()
