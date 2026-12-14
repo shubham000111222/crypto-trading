@@ -1334,3 +1334,73 @@ async def test_memory_drift_cannot_be_blessed_by_next_fill_checkpoint(engine, fa
     assert engine.store.kv_get('fill_accounted:' + identifier) is None
     assert engine.store.has_pending_fill()
     assert not engine.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('fault', ['memory', 'persisted-position', 'checkpoint', 'cooldown', 'after-research'])
+async def test_entry_integrity_gate_refuses_before_risk_or_submission(engine, monkeypatch, fault):
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tradebot.core.models import Fill, OrderType, Side, Signal
+    from tradebot.portfolio.ledger import EntryPlan
+
+    buy = Fill(order_id='entry-integrity-buy', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+               price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    engine.om.plans[buy.order_id] = EntryPlan(symbol=buy.symbol, strategy=buy.strategy,
+                                             stop=Decimal('90'), target=Decimal('120'))
+    await engine._on_fill(buy, pending_id=engine.store.journal_pending_fill(buy))
+    signal = Signal(id='integrity-candidate', strategy='S1', symbol='ETH/USDT', timeframe='15m',
+                    side=Side.BUY, entry_type=OrderType.MARKET, ts=START,
+                    stop=Decimal('90'), target=Decimal('120'))
+    if fault == 'memory':
+        engine.ledger.cash += 1
+    elif fault == 'persisted-position':
+        with engine.store.transaction() as conn:
+            conn.execute('DELETE FROM positions')
+    elif fault == 'checkpoint':
+        checkpoint = engine.store.kv_get('accounting_checkpoint_v1')
+        checkpoint['revision'] += 1
+        engine.store.kv_set('accounting_checkpoint_v1', checkpoint)
+    elif fault == 'cooldown':
+        engine.store.record_loss_cooldown(signal.symbol, now=START, until=START + timedelta(minutes=30))
+    else:
+        engine._research_candidate_gate = lambda *args: {}
+
+        async def research(*args):
+            engine.ledger.cash += 1
+            return Decimal('1')
+
+        monkeypatch.setattr(engine, '_research_candidate_multiplier', research)
+
+    def risk(*args):
+        pytest.fail('inconsistent accounting reached entry risk sizing')
+
+    async def submit(*args, **kwargs):
+        pytest.fail('inconsistent accounting reached submission')
+
+    monkeypatch.setattr(engine.risk, 'approve_entry', risk)
+    monkeypatch.setattr(engine.om, 'submit_entry', submit)
+    await engine._try_enter(signal, SimpleNamespace(mark=Decimal('100')))
+    assert not engine.killswitch.can_open_entries()
+    assert engine.store.has_execution_observation_fault()
+    assert len(engine.store.fills()) == 1
+    assert engine.store.events(kinds=['accounting_entry_refused'])
+
+
+async def test_entry_integrity_local_hold_survives_failed_diagnostics(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import OrderType, Side, Signal
+
+    signal = Signal(id='broken-diagnostics', strategy='S1', symbol='BTC/USDT', timeframe='15m',
+                    side=Side.BUY, entry_type=OrderType.MARKET, ts=START,
+                    stop=Decimal('90'), target=Decimal('120'))
+    engine._cooldowns['BTC/USDT'] = START + timedelta(minutes=30)
+
+    def fail(*args, **kwargs):
+        raise OSError('diagnostics unavailable')
+
+    monkeypatch.setattr(engine.store, 'latch_execution_observation_fault', fail)
+    monkeypatch.setattr(engine.store, 'save_verdict', fail)
+    assert engine._accounting_entry_ready(signal) is False
+    assert not engine.killswitch.can_open_entries()

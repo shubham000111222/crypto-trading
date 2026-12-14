@@ -611,6 +611,32 @@ class Engine:
                 self.killswitch.latch_local_entry_hold()
         return multiplier
 
+    def _accounting_entry_ready(self, signal: Signal) -> bool:
+        """Local accounting admission, not authoritative venue reconciliation."""
+        try:
+            with self.store.transaction():
+                checkpoint = self.store.kv_get("accounting_checkpoint_v1")
+                if checkpoint != self._accounting_checkpoint:
+                    raise ValueError("accounting checkpoint changed before entry")
+                if checkpoint is not None and checkpoint["positions"] != self.store.accounting_position_state():
+                    raise ValueError("persisted position economics changed before entry")
+                self._require_checkpoint_memory()
+                now = self.clock.now()
+                active = {symbol: until for symbol, until in self._cooldowns.items() if until > now}
+                if active != self.store.loss_cooldowns(now=now):
+                    raise ValueError("loss cooldown state changed before entry")
+        except Exception as exc:  # noqa: BLE001 - never submit with uncertain accounting
+            self.killswitch.latch_local_entry_hold()
+            with contextlib.suppress(BaseException):
+                self.killswitch.latch_execution_observation_fault("accounting-entry")
+            self.stats.vetoes += 1
+            with contextlib.suppress(BaseException):
+                self.store.save_verdict(signal.id, self._veto("accounting_integrity", "local accounting state changed or unavailable"))
+                self._log("accounting_entry_refused", {"signal_id": signal.id,
+                          "error_type": type(exc).__name__, "recovery_required": True}, level="CRIT", actor="risk")
+            return False
+        return True
+
     async def _try_enter(self, signal: Signal, ctx: StrategyContext) -> None:
         # market-hours gate (§18.8): an entry outside the venue's session is not a trade,
         # it is a rejection waiting to happen. Crypto is always open, so this is free.
@@ -628,12 +654,16 @@ class Engine:
             self.stats.vetoes += 1
             self.store.save_verdict(signal.id, self._veto("kill_switch", f"kill level {self.killswitch.level.value}"))
             return
+        if not self._accounting_entry_ready(signal):
+            return
         research_multiplier = D("1")
         if self._research_candidate_gate is not None:
             research_multiplier = await self._research_candidate_multiplier(signal, ctx.mark)
             if research_multiplier == 0:
                 self.stats.vetoes += 1
                 self.store.save_verdict(signal.id, self._veto("timemachine", "research check skipped candidate"))
+                return
+            if not self._accounting_entry_ready(signal):
                 return
         rules = self.adapter.get_market_rules(signal.symbol)
         try:
@@ -669,6 +699,8 @@ class Engine:
             self.store.save_verdict(signal.id, self._veto("slippage_budget", "no size fills inside the budget"))
             return
 
+        if not self._accounting_entry_ready(signal):
+            return
         plan = EntryPlan(
             symbol=signal.symbol,
             strategy=signal.strategy,

@@ -240,3 +240,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Bind newly accounted callbacks to exact local fill-row IDs and record snapshots in the accounting transaction; normal completion/read-only inspection refuse missing/changed bindings or fill rows. Not venue-ID authority.
 
 - [x] Before normal fill accounting, compare in-memory monetary totals and serialized position economics/identities against the current checkpoint; refuse drift without blessing a new checkpoint.
+
+- [x] Normal engine entry admission checks local checkpoint/persisted economics/memory/active cooldown consistency before risk, after awaited research and before manager submission; uncertainty holds before diagnostics.

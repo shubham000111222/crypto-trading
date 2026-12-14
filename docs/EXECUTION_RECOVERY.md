@@ -276,3 +276,9 @@ Older accounted receipts lacking a binding now require investigation rather than
 ### In-memory accounting admission
 
 Before applying another normal fill, the engine checks both persisted checkpoint/position consistency and the current in-memory ledger. Cash/totals must be finite Decimals equal to checkpoint totals; local position identity/key and serialized qty/entry/fees/realized values must equal the checkpoint position set. Drift refuses before a new fill/checkpoint commit and preserves the unresolved callback/entry hold, rather than blessing the drift as new truth. Existing position serialization precision still limits comparison; stop/protection/bar-state changes remain excluded. Rollback restores the prior memory snapshot, not an independently reconstructed correction. Legacy states with no checkpoint remain unverified; this is not adversary-resistant memory/storage attestation, venue accounting or signed recovery.
+
+### Local accounting entry admission
+
+Normal `Engine._try_enter` now checks durable checkpoint equality, persisted position economics, in-memory checkpoint consistency and active cooldown equality before risk sizing, after awaited research and just before manager submission. Failure latches a local and best-effort durable observation fault before diagnostics; failed audit/verdict persistence does not permit submission. No SQLite lock spans research/network awaits.
+
+This is local engine admission only: no checkpoint still means a legacy/unverified baseline; serialized precision, coordinated rewrites and arbitrary/direct adapter access remain outside the check. It cannot make local data authoritative, close the cross-process/post-check time-of-check race or authorize replay/hold release. Existing downstream checks and independent venue/recovery work remain necessary. No automatic repair, adoption or reset is added.

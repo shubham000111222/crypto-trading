@@ -1,6 +1,6 @@
 # Repository-wide audit — 2026-11-02
 
-> **Post-audit implementation update:** normal engine local accounting has since gained a shared SQLite transaction, local applied receipt, revisioned cash/totals checkpoint, memory rollback and post-commit protection hold. Latest suite: **2159 passed, 2 skipped**. The inventory below describes audited revision4b52f0c; its observation about the old separate accounting writes is historical. This narrows Phase D's local accounting gap but does not complete venue-ID deduplication, authoritative fees/baselines/history, full risk rebuild or verified recovery. See the latest RESULTS.md and EXECUTION_RECOVERY.md sections.
+> **Post-audit implementation update:** normal engine local accounting has since gained a shared SQLite transaction, local applied receipt, revisioned cash/totals checkpoint, memory rollback and post-commit protection hold. Latest suite: **2165 passed, 2 skipped**. The inventory below describes audited revision4b52f0c; its observation about the old separate accounting writes is historical. This narrows Phase D's local accounting gap but does not complete venue-ID deduplication, authoritative fees/baselines/history, full risk rebuild or verified recovery. See the latest RESULTS.md and EXECUTION_RECOVERY.md sections.
 
 ## Verdict
 
@@ -122,3 +122,5 @@ Post-audit continuation: pending-fill inspection now reports receipt-backed loca
 Post-audit continuation: new local accounted callbacks now bind exact fill-row IDs/snapshots for normal completion and read-only diagnostics; older unbound receipts refuse automatic adoption.
 
 Post-audit continuation: normal fill accounting now refuses in-memory totals/serialized position drift against its current checkpoint; independent venue authority and full recovery remain open.
+
+Post-audit continuation: normal engine entries now refuse local accounting/cooldown drift before risk/submission, including rechecks after awaited research; not global venue authorization.
