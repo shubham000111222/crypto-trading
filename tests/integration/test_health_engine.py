@@ -1799,3 +1799,72 @@ async def test_cumulative_entry_overfill_refused_after_first_partial_accounting(
     assert engine.store.kv_get('accounting_checkpoint_v1') == checkpoint
     engine.store.require_pending_fill(pending, second)
     assert not engine.killswitch.can_open_entries()
+
+
+async def test_manager_exit_request_caps_partial_accounting_below_available_position(engine, monkeypatch):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Order, OrderStatus, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    async def protected(pos):
+        pass
+
+    monkeypatch.setattr(engine, '_ensure_protection', protected)
+    buy = Fill(order_id='initial', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+               qty=Decimal('.2'), price=Decimal('100'), fee=Decimal('0'), ts=START)
+    engine.om.plans[buy.order_id] = EntryPlan(symbol=buy.symbol, strategy=buy.strategy,
+                                             stop=Decimal('90'), target=Decimal('120'))
+    await engine._apply_pending_fill(buy, pending_id=engine.store.journal_pending_fill(buy))
+    position = engine.ledger.get(buy.symbol, buy.strategy)
+
+    async def place(req):
+        assert req.reduce_only
+        with engine.store.transaction() as conn:
+            assert conn.execute('SELECT 1 FROM order_request_intents WHERE client_order_id=?',
+                                (req.client_order_id,)).fetchone() is not None
+        return Order(client_order_id=req.client_order_id, symbol=req.symbol, side=req.side, type=req.type,
+                     qty=req.qty, price=req.price, strategy=req.strategy, signal_id=req.signal_id,
+                     reduce_only=True, status=OrderStatus.SUBMITTED)
+
+    monkeypatch.setattr(engine.adapter, 'place_order', place)
+    order = await engine.om.submit_exit(buy.symbol, Decimal('.05'), buy.strategy, 'partial',
+                                        position_id=position.persisted_id)
+    assert order is not None
+    sell = replace(buy, order_id=order.client_order_id, side=Side.SELL, qty=Decimal('.03'))
+    await engine._apply_pending_fill(sell, pending_id=engine.store.journal_pending_fill(sell))
+    cash = engine.ledger.cash
+    checkpoint = engine.store.kv_get('accounting_checkpoint_v1')
+    pending = engine.store.journal_pending_fill(sell)
+    with pytest.raises(ValueError, match='cumulative.*exceeds'):
+        await engine._apply_pending_fill(sell, pending_id=pending)
+    assert position.qty == Decimal('.17')  # Position capacity alone would allow the invalid second fill.
+    assert engine.ledger.cash == cash
+    assert engine.store.kv_get('accounting_checkpoint_v1') == checkpoint
+    engine.store.require_pending_fill(pending, sell)
+    assert not engine.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('exit_request', [False, True])
+async def test_all_manager_requests_refuse_adapter_io_when_intent_retention_fails(engine, monkeypatch, exit_request):
+    from decimal import Decimal
+
+    from tradebot.core.models import OrderRequest, OrderType, Side
+
+    calls = []
+
+    async def place(req):
+        calls.append(req)
+
+    def failed(*args, **kwargs):
+        raise OSError('request retention unavailable')
+
+    monkeypatch.setattr(engine.adapter, 'place_order', place)
+    monkeypatch.setattr('tradebot.execution.order_manager.retain_request', failed)
+    request = OrderRequest(symbol='BTC/USDT', strategy='S1', side=Side.SELL if exit_request else Side.BUY,
+                           qty=Decimal('.1'), type=OrderType.MARKET, reduce_only=exit_request)
+    with pytest.raises(OSError, match='request retention'):
+        await engine.om._place(request)
+    assert calls == []
+    assert not engine.killswitch.can_open_entries()

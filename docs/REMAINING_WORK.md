@@ -264,3 +264,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Match each process-bound entry callback (including later partial fills) to retained request symbol/strategy/side and positive per-callback quantity no larger than the request before accounting mutation; conflicts retain pending evidence and hold entries. Cumulative fills and venue identity remain open.
 
 - [x] Enforce cumulative locally accounted entry quantity against retained request within engine accounting transaction, using exact callback bindings and bounded history; refuse unbound/corrupt/oversized history. Venue-ID deduplication and authenticated restart recovery remain open.
+
+- [x] Retain immutable bounded request context for every manager placement (including exits and planless entries) before adapter I/O; process-bound callbacks validate request identity and cumulative local quantity before accounting. Legacy/restart/direct adapter coverage and venue IDs remain open.

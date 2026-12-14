@@ -165,6 +165,12 @@ CREATE TABLE IF NOT EXISTS accounted_fill_bindings (
     record TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS order_request_intents (
+    client_order_id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS entry_plan_intents (
     client_order_id TEXT PRIMARY KEY,
     digest TEXT NOT NULL,
