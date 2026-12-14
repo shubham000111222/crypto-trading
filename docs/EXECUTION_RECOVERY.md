@@ -350,3 +350,7 @@ New engine protective stops retain request context before adapter placement via 
 ### Atomic local protective acknowledgement
 
 Once the returned protective order validates, its order row, saved position stop-order link and engine submission acknowledgement commit together. Exceptions including cancellation restore the prior memory link; rollback retains the unresolved engine submission and pre-I/O context rather than leaving a partial local accepted state. No exchange call is inside the transaction. A failed/ambiguous commit can still leave venue acceptance or uncertain storage outcome: investigate independently, never infer absence from a restored memory link or blindly resubmit protection. No reconciliation/release authority is added.
+
+### Protection-to-exit interruption boundary
+
+Task/system interruption during protective cancellation or replacement exit submission now holds entries and preserves the original failure even when durable fault diagnostics fail. The cancellation marker remains; in-flight bookkeeping removal is not release permission. Clearing the saved stop link after confirmed cancellation is locally transactional and restores memory on persistence failure. A restored stop ID must be treated as unresolved historical context, not active venue protection: cancellation may already have happened. Independent reconciliation is still mandatory; do not infer venue absence/active protection or blindly retry from local links.

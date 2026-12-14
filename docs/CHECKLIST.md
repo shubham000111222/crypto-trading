@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 2269 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2274 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -533,3 +533,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Engine protective-stop placement binds immutable request context before adapter I/O with actual adapter mode, retaining its separate unresolved-submission fence; protective callbacks now participate in process-bound request/cumulative checks.
 
 - [x] Commit protective accepted-order row, position stop-order link and engine submission acknowledgement in one transaction; restore memory link on ordinary/system interruption and retain pending intent on rollback.
+
+- [x] Contain task/system interruption during protective cancellation and replacement exit submission; preserve original errors despite failed fault diagnostics, retain cancellation markers and roll back failed post-cancel stop-link writes in memory/DB.

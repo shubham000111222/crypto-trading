@@ -1324,6 +1324,7 @@ class Engine:
             return
         cancellation: str | None = None
         if pos.stop_order_id:
+            canceled_stop_order_id = pos.stop_order_id
             try:
                 assert pos.persisted_id is not None
                 cancellation = self.store.begin_protective_cancellation(pos.stop_order_id, pos.persisted_id)
@@ -1335,20 +1336,25 @@ class Engine:
                 self.store.require_open_position_identity(pos)
                 if self.ledger.get(pos.symbol, pos.strategy) is not pos:
                     raise ValueError("position changed during protective cancellation")
-                pos.stop_order_id = None
-                self.store.save_position(pos)
+                try:
+                    with self.store.transaction():
+                        pos.stop_order_id = None
+                        self.store.save_position(pos)
+                except BaseException:
+                    pos.stop_order_id = canceled_stop_order_id
+                    raise
                 qty = pos.qty if fraction >= 1 else round_qty(
                     pos.qty * fraction, self.adapter.get_market_rules(pos.symbol).lot_step
                 )
                 if qty <= 0:
                     raise ValueError("no remaining quantity after protective cancellation")
-            except Exception:
+            except BaseException:
                 self.killswitch.latch_local_entry_hold()
                 self._exiting.pop(key, None)
-                # Persist after the local latch so write failure cannot leave this
-                # process permissive. Retain even after a successful cancel followed
-                # by ambiguous post-cancel state/persistence.
-                self.store.latch_execution_observation_fault(pos.stop_order_id or "post_cancel_uncertainty")
+                # Cancellation is not proof of venue absence. Diagnostics cannot
+                # replace task/system interruption or the original failure.
+                with contextlib.suppress(BaseException):
+                    self.killswitch.latch_execution_observation_fault(canceled_stop_order_id)
                 raise
         label = reason if fraction >= 1 else f"partial ({reason})"
         try:
@@ -1387,10 +1393,12 @@ class Engine:
                 if binding != {"position_id": pos.persisted_id, "symbol": pos.symbol, "strategy": pos.strategy}:
                     raise ValueError("replacement exit order binding mismatch")
                 self.store.complete_protective_cancellation(cancellation)
-        except Exception:
+        except BaseException:
             self._exiting.pop(key, None)
             if cancellation is not None:
                 self.killswitch.latch_local_entry_hold()
+                with contextlib.suppress(BaseException):
+                    self.killswitch.latch_execution_observation_fault(canceled_stop_order_id)
             raise
         self._exit_attempts[key] = self.clock.now()
         self._log(

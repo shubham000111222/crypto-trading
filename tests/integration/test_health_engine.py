@@ -737,7 +737,7 @@ async def test_failed_cancel_fault_persistence_keeps_local_hold(engine, monkeypa
 
     monkeypatch.setattr(engine.adapter, 'cancel_order', cancel)
     monkeypatch.setattr(engine.store, 'latch_execution_observation_fault', fail)
-    with pytest.raises(OSError, match='persistence unavailable'):
+    with pytest.raises(ValueError, match='unconfirmed'):
         await engine._exit_position(pos, 'test')
     assert not engine.killswitch.can_open_entries()
     assert pos.stop_order_id == 'existing-stop'
@@ -1978,3 +1978,88 @@ async def test_protective_acceptance_persistence_is_atomic_and_restores_memory(e
         assert engine.store.has_execution_observation_fault()
     finally:
         engine.adapter = original
+
+
+@pytest.mark.parametrize('stage', ['cancel', 'replacement'])
+@pytest.mark.parametrize('diagnostics_fail', [False, True])
+async def test_interrupted_protection_to_exit_transition_preserves_original_cancellation(engine, monkeypatch, stage, diagnostics_fail):
+    import asyncio
+    from decimal import Decimal
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START,
+                   stop_order_id='old-protection')
+    engine.store.save_position(pos)
+    engine.ledger.positions[(pos.symbol, pos.strategy)] = pos
+    entered = asyncio.Event()
+    submissions = []
+
+    async def pause():
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def cancel(*args):
+        if stage == 'cancel':
+            await pause()
+        return True
+
+    async def submit(**kwargs):
+        submissions.append(kwargs)
+        await pause()
+
+    def failed(*args, **kwargs):
+        raise OSError('diagnostics unavailable')
+
+    monkeypatch.setattr(engine.adapter, 'cancel_order', cancel)
+    monkeypatch.setattr(engine.om, 'submit_exit', submit)
+    task = asyncio.create_task(engine._exit_position(pos, 'test'))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    if diagnostics_fail:
+        monkeypatch.setattr(engine.store, 'latch_execution_observation_fault', failed)
+    task.cancel('exit transition interrupted')
+    with pytest.raises(asyncio.CancelledError, match='exit transition interrupted'):
+        await task
+    assert not engine.killswitch.can_open_entries()
+    assert engine.store.has_pending_cancellation()
+    assert engine._exiting == {}
+    assert len(submissions) == (1 if stage == 'replacement' else 0)
+    expected = 'old-protection' if stage == 'cancel' else None
+    assert pos.stop_order_id == expected
+    assert engine.store.open_positions()[0].stop_order_id == expected
+
+
+async def test_post_cancel_position_write_failure_rolls_back_stop_link_and_does_not_submit(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START,
+                   stop_order_id='old-protection')
+    engine.store.save_position(pos)
+    engine.ledger.positions[(pos.symbol, pos.strategy)] = pos
+
+    async def cancel(*args):
+        return True
+
+    async def forbidden(**kwargs):
+        pytest.fail('exit submitted after position write failure')
+
+    original = engine.store.save_position
+
+    def failed(value):
+        original(value)
+        raise OSError('post cancel write failed')
+
+    monkeypatch.setattr(engine.adapter, 'cancel_order', cancel)
+    monkeypatch.setattr(engine.om, 'submit_exit', forbidden)
+    monkeypatch.setattr(engine.store, 'save_position', failed)
+    with pytest.raises(OSError, match='post cancel write failed'):
+        await engine._exit_position(pos, 'test')
+    assert pos.stop_order_id == 'old-protection'
+    assert engine.store.open_positions()[0].stop_order_id == 'old-protection'
+    assert engine.store.has_pending_cancellation()
+    assert not engine.killswitch.can_open_entries()
+    assert engine._exiting == {}
