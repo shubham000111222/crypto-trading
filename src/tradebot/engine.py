@@ -342,6 +342,7 @@ class Engine:
             adopt(positions, self.ledger.cash)
 
     def _load_state(self) -> None:
+        self._cooldowns = self.store.loss_cooldowns(now=self.clock.now())
         day_start = self.store.kv_get("day_start_equity")
         if day_start is None:
             self.store.kv_set("day_start_equity", to_str(self.starting_capital, 8))
@@ -1056,8 +1057,10 @@ class Engine:
         self.stats.trades_closed += 1
         self._log("trade_closed", trade.to_dict(), actor="portfolio")
         if trade.pnl < 0 and trade.reason in ("stop", "stop_gap", "flatten"):
-            self._cooldowns[trade.symbol] = self.clock.now() + timedelta(
-                minutes=self.cfg.risk.cooldown_minutes_after_stop
+            now = self.clock.now()
+            self._cooldowns = self.store.record_loss_cooldown(
+                trade.symbol, now=now,
+                until=now + timedelta(minutes=self.cfg.risk.cooldown_minutes_after_stop),
             )
             self._log(
                 "cooldown",

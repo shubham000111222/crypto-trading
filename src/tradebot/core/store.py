@@ -1427,6 +1427,52 @@ class Store:
                 halve_at=halve_at, pause_at=pause_at, pause_hours=pause_hours,
             )
 
+    def loss_cooldowns(self, *, now: datetime) -> dict[str, datetime]:
+        """Restore bounded stop-loss restrictions; invalid/future records refuse."""
+        state = self.kv_get("loss_cooldowns_v1")
+        if state is None:
+            return {}
+        if (not isinstance(state, dict) or set(state) != {"version", "as_of", "until"}
+                or type(state["version"]) is not int or state["version"] != 1
+                or not isinstance(state["until"], dict) or len(state["until"]) > 1000):
+            raise ValueError("invalid persisted loss cooldown state")
+
+        def stamp(value: Any) -> datetime:
+            if not isinstance(value, str) or len(value) > 40:
+                raise ValueError("invalid persisted cooldown timestamp")
+            parsed = parse_iso(value)
+            if iso(parsed) != value:
+                raise ValueError("cooldown timestamp must be canonical UTC")
+            return parsed
+
+        recorded = stamp(state["as_of"])
+        if recorded > utc(now):
+            raise ValueError("loss cooldown clock moved backwards; recovery required")
+        result = {}
+        for symbol, raw in state["until"].items():
+            if not isinstance(symbol, str) or not symbol or len(symbol) > 100:
+                raise ValueError("invalid loss cooldown symbol")
+            until = stamp(raw)
+            if until < recorded:
+                raise ValueError("invalid loss cooldown interval")
+            if until > utc(now):
+                result[symbol] = until
+        return result
+
+    def record_loss_cooldown(self, symbol: str, *, until: datetime, now: datetime) -> dict[str, datetime]:
+        """Extend only; participate in closing-fill transaction when called there."""
+        if (not isinstance(symbol, str) or not symbol or len(symbol) > 100
+                or utc(until) < utc(now)):
+            raise ValueError("invalid loss cooldown request")
+        with self.transaction():
+            current = self.loss_cooldowns(now=now)
+            current[symbol] = max(current.get(symbol, utc(until)), utc(until))
+            if len(current) > 1000:
+                raise ValueError("loss cooldown symbol budget exceeded")
+            self.kv_set("loss_cooldowns_v1", {"version": 1, "as_of": iso(now),
+                        "until": {key: iso(value) for key, value in sorted(current.items())}})
+            return current
+
     def accounting_position_state(self) -> list[dict[str, Any]]:
         """Bounded local economic/lifecycle state; excludes moving protection fields.
 

@@ -1126,6 +1126,8 @@ async def test_failed_sell_checkpoint_rolls_back_close_risk_and_original_positio
     assert len(engine.store.fills()) == 1
     assert engine.store.kv_get('accounting_checkpoint_v1') == checkpoint
     assert engine.store.kv_get('fill_accounted:' + identifier) is None
+    assert engine.store.kv_get('loss_cooldowns_v1') is None
+    assert engine._cooldowns == {}
     assert not engine.killswitch.can_open_entries()
 
 
@@ -1260,3 +1262,30 @@ async def test_unbound_old_checkpoint_requires_explicit_recovery_not_silent_adop
                    'tds_paid': '0', 'gross_sales': '0'}})
     with pytest.raises(ValueError, match='position state mismatch'):
         engine._restore_positions()
+
+
+async def test_stopped_trade_cooldown_is_committed_with_close_and_restored(fast_cfg):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    store = Store(fast_cfg.settings.db_path)
+    engine = await Engine.build(fast_cfg, clock=SimClock(START), store=store)
+    buy = Fill(order_id='cooldown-buy', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+               price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    engine.om.plans[buy.order_id] = EntryPlan(symbol=buy.symbol, strategy=buy.strategy,
+                                             stop=Decimal('90'), target=Decimal('120'))
+    await engine._on_fill(buy, pending_id=store.journal_pending_fill(buy))
+    sell = Fill(order_id='cooldown-stop', symbol=buy.symbol, strategy=buy.strategy, side=Side.SELL,
+                price=Decimal('90'), qty=Decimal('1'), fee=Decimal('1'), ts=START, reason='stop')
+    await engine._on_fill(sell, pending_id=store.journal_pending_fill(sell))
+    expected = START + timedelta(minutes=fast_cfg.risk.cooldown_minutes_after_stop)
+    assert engine._cooldowns[buy.symbol] == expected
+    assert len(store.fills()) == 2
+    assert store.open_positions() == []
+    engine.close()
+    restored = await Engine.build(fast_cfg, clock=SimClock(START + timedelta(seconds=1)),
+                                  store=Store(fast_cfg.settings.db_path))
+    assert restored._cooldowns[buy.symbol] == expected
+    restored.close()

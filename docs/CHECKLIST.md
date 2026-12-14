@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 2125 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2136 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -495,3 +495,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Transactional normal-engine fill accounting, local callback applied receipt, exact cash/totals checkpoint restore, stale-checkpoint refusal, memory rollback and separate post-commit protection with pending hold. Venue-ID/actual-asset fee ingestion and authenticated recovery still open.
 
 - [x] Position-bound accounting checkpoint version2 validates exact persisted open economic/lifecycle rows at restart and before normal fill commits; row/payload conflicts refuse. Unbound version1 checkpoints require explicit recovery, not automatic adoption.
+
+- [x] Persist stop-loss symbol cooldowns with the normal closing-fill transaction and restore on startup; extend-only writes, bounded strict state validation and backward-clock refusal. Full risk-state/legacy reconstruction remains open.
