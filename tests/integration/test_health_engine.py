@@ -1763,3 +1763,39 @@ async def test_bound_entry_callback_conflict_preserves_accounting_and_pending_fi
     engine.store.require_pending_fill(pending, fill)
     assert engine.store.kv_get('fill_processing:' + pending) is None
     assert engine.store.kv_get('accounting_checkpoint_v1') is None
+
+
+async def test_cumulative_entry_overfill_refused_after_first_partial_accounting(engine, monkeypatch):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, OrderRequest, OrderType, Side
+    from tradebot.execution.entry_plans import retain_entry_plan
+    from tradebot.portfolio.ledger import EntryPlan
+
+    request = OrderRequest(symbol='BTC/USDT', strategy='S1', client_order_id='partial-bound',
+                           side=Side.BUY, type=OrderType.MARKET, qty=Decimal('.1'))
+    plan = EntryPlan(symbol=request.symbol, strategy=request.strategy, stop=Decimal('90'), target=Decimal('120'))
+    digest = retain_entry_plan(engine.store, request, plan, mode='paper')
+    engine.om.plans[request.client_order_id] = plan
+    engine.om._retained_plan_digests[request.client_order_id] = digest
+    engine.om._entry_request_digests[request.client_order_id] = digest
+
+    async def protected(pos):
+        pass
+
+    monkeypatch.setattr(engine, '_ensure_protection', protected)
+    fill = Fill(order_id=request.client_order_id, symbol=request.symbol, strategy=request.strategy,
+                side=Side.BUY, qty=Decimal('.06'), price=Decimal('100'), fee=Decimal('0'), ts=START)
+    await engine._apply_pending_fill(fill, pending_id=engine.store.journal_pending_fill(fill))
+    checkpoint = engine.store.kv_get('accounting_checkpoint_v1')
+    cash = engine.ledger.cash
+    second = replace(fill, qty=Decimal('.05'))
+    pending = engine.store.journal_pending_fill(second)
+    with pytest.raises(ValueError, match='cumulative.*exceeds'):
+        await engine._apply_pending_fill(second, pending_id=pending)
+    assert engine.ledger.cash == cash
+    assert engine.ledger.get(fill.symbol, fill.strategy).qty == Decimal('.06')
+    assert engine.store.kv_get('accounting_checkpoint_v1') == checkpoint
+    engine.store.require_pending_fill(pending, second)
+    assert not engine.killswitch.can_open_entries()

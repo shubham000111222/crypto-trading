@@ -5,7 +5,7 @@ import hashlib
 import json
 import sqlite3
 from dataclasses import asdict
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +139,7 @@ def require_retained_plan(store: Store, client_order_id: str, plan: Any, digest:
 
 
 def require_entry_fill_request(store: Store, fill: Fill, digest: str) -> None:
-    """Match a callback to its retained request; not cumulative/venue proof."""
+    """Match a callback and cumulative local accounting to its retained request."""
     with store.transaction() as conn:
         size = conn.execute('SELECT length(CAST(payload AS BLOB)), length(CAST(digest AS BLOB)) '
                             'FROM entry_plan_intents WHERE client_order_id=?', (fill.order_id,)).fetchone()
@@ -159,3 +159,40 @@ def require_entry_fill_request(store: Store, fill: Fill, digest: str) -> None:
                 or not isinstance(fill.qty, Decimal) or not fill.qty.is_finite()
                 or fill.qty <= 0 or fill.qty > Decimal(request['qty'])):
             raise ValueError('entry fill conflicts with retained request')
+
+        _require_cumulative_quantity(conn, store, fill, request)
+
+
+def _require_cumulative_quantity(conn: sqlite3.Connection, store: Store, fill: Fill,
+                                 request: dict[str, Any]) -> None:
+    query = ("FROM fills f LEFT JOIN accounted_fill_bindings b ON b.fill_id=f.id "
+             "WHERE f.order_id=?")
+    sizes = conn.execute("SELECT COUNT(*), COUNT(b.callback_id), "
+                         "COALESCE(SUM(length(CAST(b.callback_payload AS BLOB)) + "
+                         "length(CAST(b.record AS BLOB)) + length(CAST(f.payload AS BLOB))),0), "
+                         "COALESCE(MAX(MAX(length(CAST(b.callback_payload AS BLOB)), "
+                         "length(CAST(b.record AS BLOB)),length(CAST(f.payload AS BLOB)))),0) " + query,
+                         (fill.order_id,)).fetchone()
+    if sizes[0] != sizes[1] or sizes[0] > 10000 or sizes[2] > 4 * 1024 * 1024 or sizes[3] > 65536:
+        raise ValueError('entry cumulative fill history missing bindings or exceeds budget')
+    rows = conn.execute('SELECT b.callback_id,b.callback_payload ' + query + ' ORDER BY f.id',
+                        (fill.order_id,)).fetchall()
+    with localcontext() as ctx:
+        ctx.prec = 420
+        total = fill.qty
+        for row in rows:
+            callback = json.loads(row['callback_payload'])
+            store.validate_accounted_fill_binding(conn, row['callback_id'], callback)
+            if (not isinstance(callback, dict) or
+                    (callback.get('order_id'), callback.get('symbol'), callback.get('strategy'), callback.get('side')) !=
+                    (fill.order_id, request['symbol'], request['strategy'], request['side'])):
+                raise ValueError('entry cumulative fill identity mismatch')
+            raw = callback.get('qty')
+            if not isinstance(raw, str) or len(raw) > 100:
+                raise ValueError('invalid entry cumulative fill quantity')
+            qty = Decimal(raw)
+            if not qty.is_finite() or qty <= 0 or abs(qty.adjusted()) > 100:
+                raise ValueError('invalid entry cumulative fill quantity')
+            total += qty
+        if total > Decimal(request['qty']):
+            raise ValueError('entry cumulative fill quantity exceeds retained request')

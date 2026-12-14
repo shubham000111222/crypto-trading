@@ -262,3 +262,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Before first plan consumption, compare live plan and bounded persisted context against the digest retained at submission; missing/changed context holds entries. Accounting rollback restores the consumption binding; later partial fills keep existing behavior.
 
 - [x] Match each process-bound entry callback (including later partial fills) to retained request symbol/strategy/side and positive per-callback quantity no larger than the request before accounting mutation; conflicts retain pending evidence and hold entries. Cumulative fills and venue identity remain open.
+
+- [x] Enforce cumulative locally accounted entry quantity against retained request within engine accounting transaction, using exact callback bindings and bounded history; refuse unbound/corrupt/oversized history. Venue-ID deduplication and authenticated restart recovery remain open.

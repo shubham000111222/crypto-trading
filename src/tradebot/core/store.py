@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS fills (
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_fills_ts ON fills(ts);
+CREATE INDEX IF NOT EXISTS idx_fills_order ON fills(order_id);
 CREATE INDEX IF NOT EXISTS idx_fills_symbol ON fills(symbol, ts);
 
 -- Local callback-to-fill binding, not a venue economic identity.

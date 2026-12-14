@@ -159,3 +159,55 @@ def test_entry_callback_matches_retained_request_before_and_after_plan_consumpti
         with pytest.raises(ValueError):
             require_entry_fill_request(store, fill, digest)
     store.close()
+
+
+def _account_callback(store, qty):
+    from datetime import UTC, datetime
+
+    from tradebot.core.models import Fill
+    fill = Fill(order_id='entry-1', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+                qty=Decimal(qty), price=Decimal('100'), fee=Decimal('0'), ts=datetime.now(UTC))
+    pending = store.journal_pending_fill(fill)
+    store.claim_pending_fill(pending, fill)
+    store.add_fill(fill, pending_id=pending, require_claim=True, retain_pending=True)
+    return fill, pending
+
+
+def test_cumulative_callback_quantity_exact_boundary_survives_reopen(tmp_path):
+    from dataclasses import replace
+
+    from tradebot.execution.entry_plans import require_entry_fill_request
+
+    path = tmp_path / 'cumulative.db'
+    store = Store(path)
+    digest = retain_entry_plan(store, request(), plan(), mode='paper')
+    prior, _ = _account_callback(store, '.100000000')
+    store.close()
+    store = Store(path)
+    require_entry_fill_request(store, replace(prior, qty=Decimal('.023456789')), digest)
+    with pytest.raises(ValueError, match='cumulative.*exceeds'):
+        require_entry_fill_request(store, replace(prior, qty=Decimal('.023456790')), digest)
+    store.close()
+
+
+@pytest.mark.parametrize('fault', ['missing-binding', 'changed-record', 'oversized', 'legacy'])
+def test_cumulative_quantity_refuses_inconsistent_history(fault):
+    from dataclasses import replace
+
+    from tradebot.execution.entry_plans import require_entry_fill_request
+
+    store = Store()
+    digest = retain_entry_plan(store, request(), plan(), mode='paper')
+    prior, _ = _account_callback(store, '.01')
+    with store.transaction() as conn:
+        if fault == 'missing-binding':
+            conn.execute('DELETE FROM accounted_fill_bindings')
+        elif fault == 'changed-record':
+            conn.execute("UPDATE fills SET qty='0.00001'")
+        elif fault == 'oversized':
+            conn.execute('UPDATE accounted_fill_bindings SET callback_payload=?', ('x' * 65537,))
+    if fault == 'legacy':
+        store.add_fill(replace(prior, qty=Decimal('.001')))
+    with pytest.raises(ValueError):
+        require_entry_fill_request(store, replace(prior, qty=Decimal('.01')), digest)
+    store.close()
