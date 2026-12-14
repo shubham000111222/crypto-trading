@@ -19,7 +19,8 @@ import contextlib
 import json
 import shutil
 from collections import deque
-from dataclasses import dataclass, field, replace
+from copy import deepcopy
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -211,6 +212,7 @@ class Engine:
         self._last_alert_flush: datetime | None = None
         self.starting_capital = config.settings.starting_capital_usdt
         self.ramp = RampController(config, store)
+        self._accounting_checkpoint: dict[str, Any] | None = None
         self._load_state()
         self._disabled_strategies.update(self.store.disabled_strategies())
         for name in config.enabled_strategies:
@@ -307,8 +309,25 @@ class Engine:
                 len(positions),
                 ",".join(sorted({p.symbol for p in positions})),
             )
+        checkpoint = self.store.kv_get("accounting_checkpoint_v1")
+        self._accounting_checkpoint = checkpoint
+        if checkpoint is not None:
+            names = {"cash", "realized_pnl", "fees_paid", "tax_reserve", "tds_paid", "gross_sales"}
+            if (not isinstance(checkpoint, dict) or set(checkpoint) != {"version", "revision", "quote", "totals"}
+                    or checkpoint["version"] != 1 or type(checkpoint["revision"]) is not int
+                    or checkpoint["revision"] < 1 or checkpoint["quote"] != self.ledger.quote_currency
+                    or not isinstance(checkpoint["totals"], dict) or set(checkpoint["totals"]) != names):
+                raise ValueError("invalid durable accounting checkpoint; recovery required")
+            if any(not isinstance(value, str) or len(value) > 200 for value in checkpoint["totals"].values()):
+                raise ValueError("invalid durable accounting totals; recovery required")
+            totals = {name: Decimal(value) for name, value in checkpoint["totals"].items()}
+            if (any(not value.is_finite() for value in totals.values())
+                    or any(totals[name] < ZERO for name in ("fees_paid", "tax_reserve", "tds_paid", "gross_sales"))):
+                raise ValueError("nonfinite durable accounting checkpoint; recovery required")
+            for name, value in totals.items():
+                setattr(self.ledger, name, value)
         cash = self.store.last_equity()
-        if cash is not None and not positions:
+        if checkpoint is None and cash is not None and not positions:
             # continue from the stored cash balance rather than resetting to capital
             self.ledger.cash = cash
         adopt = getattr(self.adapter, "adopt_positions", None)
@@ -886,6 +905,51 @@ class Engine:
             self._maybe_calibrate_slippage()
         except Exception as exc:  # noqa: BLE001 - measurement must never stop trading
             self._log("slippage_record_failed", {"error": str(exc)}, level="WARN", actor="execution")
+        saved_ledger = deepcopy(self.ledger)
+        original_positions = dict(self.ledger.positions)
+        saved_manager = (deepcopy(self.om.stats), dict(self.om.plans), dict(self.om.pending))
+        saved_cooldowns = dict(self._cooldowns)
+        saved_exiting = dict(self._exiting)
+        saved_stats = deepcopy(self.stats)
+        try:
+            with self.store.transaction():
+                if self.store.kv_get("accounting_checkpoint_v1") != self._accounting_checkpoint:
+                    raise ValueError("accounting checkpoint changed in another writer; recovery required")
+                self._commit_fill_accounting(fill, pending_id=pending_id)
+                checkpoint = {
+                    "version": 1,
+                    "revision": (self._accounting_checkpoint["revision"] if self._accounting_checkpoint else 0) + 1,
+                    "quote": self.ledger.quote_currency,
+                    "totals": {name: str(getattr(self.ledger, name)) for name in (
+                        "cash", "realized_pnl", "fees_paid", "tax_reserve", "tds_paid", "gross_sales")},
+                }
+                self.store.kv_set("accounting_checkpoint_v1", checkpoint)
+            self._accounting_checkpoint = checkpoint
+        except BaseException:
+            # Database rollback cannot roll back Python objects. Restore the
+            # prior ledger and original position object identities, then hold.
+            for key, original in original_positions.items():
+                saved = saved_ledger.positions[key]
+                for item in fields(original):
+                    setattr(original, item.name, getattr(saved, item.name))
+                saved_ledger.positions[key] = original
+            self.ledger.__dict__.update(saved_ledger.__dict__)
+            self.om.stats, self.om.plans, self.om.pending = saved_manager
+            self._cooldowns = saved_cooldowns
+            self._exiting = saved_exiting
+            self.stats = saved_stats
+            raise
+        # Never hold a SQLite write lock over a venue call. The pending/claimed
+        # callback stays durable until normal post-accounting protection finishes.
+        if fill.side is Side.BUY:
+            pos = self.ledger.get(fill.symbol, fill.strategy)
+            if pos is not None:
+                await self._ensure_protection(pos)
+        self.store.finish_accounted_fill(pending_id, fill)
+        self.unapplied_fills = max(self.unapplied_fills - 1, 0)
+
+    def _commit_fill_accounting(self, fill: Fill, *, pending_id: str) -> None:
+        """Synchronous local accounting only; caller owns transaction and rollback."""
         key = (fill.symbol, fill.strategy)
         pos_before = self.ledger.get(fill.symbol, fill.strategy)
         qty_before = pos_before.qty if pos_before else ZERO
@@ -937,7 +1001,6 @@ class Engine:
                     pos.to_dict(fill.price) | {"order_id": fill.order_id},
                     actor="portfolio",
                 )
-                await self._ensure_protection(pos)
         else:
             try:
                 closed = self.ledger.on_fill(fill)
@@ -973,12 +1036,14 @@ class Engine:
                     self.killswitch.trigger(KillLevel.L1, trigger="position_close_persistence_failed",
                                             reason=f"could not persist close for {closed.strategy}", actor="risk")
                     raise
-                await self._on_trade_closed(closed)
+                self._record_trade_closed(closed)
             self._exiting.pop(key, None)
-        self.om.record_fill(fill, pending_id=pending_id)
-        self.unapplied_fills = max(self.unapplied_fills - 1, 0)
+        self.om.record_fill(fill, pending_id=pending_id, retain_pending=True)
 
     async def _on_trade_closed(self, trade: ClosedTrade) -> None:
+        self._record_trade_closed(trade)
+
+    def _record_trade_closed(self, trade: ClosedTrade) -> None:
         self.stats.trades_closed += 1
         self._log("trade_closed", trade.to_dict(), actor="portfolio")
         if trade.pnl < 0 and trade.reason in ("stop", "stop_gap", "flatten"):

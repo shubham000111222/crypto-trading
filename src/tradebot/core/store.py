@@ -327,6 +327,23 @@ class Store:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
+            if self._conn.in_transaction:
+                # The RLock excludes other threads. Nested accounting helpers
+                # participate in their caller's commit, not a separate commit.
+                name = "nested_" + uuid.uuid4().hex
+                self._conn.execute(f"SAVEPOINT {name}")
+                try:
+                    yield self._conn
+                    self._conn.execute(f"RELEASE SAVEPOINT {name}")
+                except BaseException:
+                    try:
+                        self._conn.execute(f"ROLLBACK TO SAVEPOINT {name}")
+                        self._conn.execute(f"RELEASE SAVEPOINT {name}")
+                    except BaseException:
+                        with suppress(sqlite3.Error):
+                            self._conn.close()
+                    raise
+                return
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
@@ -1069,11 +1086,15 @@ class Store:
         except (TypeError, json.JSONDecodeError) as exc:
             raise ValueError("invalid pending fill record") from exc
 
-    def add_fill(self, fill: Fill, *, pending_id: str | None = None, require_claim: bool = False) -> None:
-        if type(require_claim) is not bool or (require_claim and pending_id is None):
+    def add_fill(self, fill: Fill, *, pending_id: str | None = None, require_claim: bool = False,
+                 retain_pending: bool = False) -> None:
+        if (type(retain_pending) is not bool or type(require_claim) is not bool
+                or (retain_pending and not require_claim) or (require_claim and pending_id is None)):
             raise ValueError("claimed fill requires pending callback identity")
         with self.transaction() as conn:
             if pending_id is not None:
+                if conn.execute("SELECT 1 FROM kv WHERE key=?", ("fill_accounted:" + pending_id,)).fetchone():
+                    raise ValueError("pending fill already accounted; recovery required")
                 if len(pending_id) != 32 or any(c not in "0123456789abcdef" for c in pending_id):
                     raise ValueError("invalid pending fill id")
                 row = conn.execute("SELECT value FROM kv WHERE key=?", (f"fill_pending:{pending_id}",)).fetchone()
@@ -1103,10 +1124,28 @@ class Store:
                 "INSERT INTO events(ts,level,kind,actor,payload) VALUES(?,?,?,?,?)",
                 (iso(fill.ts), "INFO", "fill", "execution", json.dumps(fill.to_dict(), default=str)),
             )
-            if pending_id is not None:
+            if pending_id is not None and retain_pending:
+                if not require_claim:
+                    raise ValueError("retained pending fill requires processing claim")
+                self.kv_set("fill_accounted:" + pending_id, self._pending_fill_payload(fill))
+            if pending_id is not None and not retain_pending:
                 conn.execute("DELETE FROM kv WHERE key=?", (f"fill_pending:{pending_id}",))
                 if require_claim:
                     conn.execute("DELETE FROM kv WHERE key=?", ("fill_processing:" + pending_id,))
+
+    def finish_accounted_fill(self, identifier: str, fill: Fill) -> None:
+        """Normal completion only, after committed accounting and protection work.
+
+        Never replays economics; a crash leaves the existing pending/claim blockers.
+        """
+        with self.transaction() as conn:
+            expected = self._pending_fill_payload(fill)
+            for prefix in ("fill_pending:", "fill_processing:", "fill_accounted:"):
+                row = conn.execute("SELECT value FROM kv WHERE key=?", (prefix + identifier,)).fetchone()
+                if row is None or json.loads(row["value"]) != expected:
+                    raise ValueError("accounted fill completion evidence missing or changed")
+            for prefix in ("fill_pending:", "fill_processing:"):
+                conn.execute("DELETE FROM kv WHERE key=?", (prefix + identifier,))
 
     def fills(
         self,

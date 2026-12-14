@@ -112,3 +112,27 @@ os._exit(24)
         assert reopened._query('PRAGMA integrity_check')[0][0] == 'ok'
     finally:
         reopened.close()
+
+
+def test_nested_success_does_not_commit_before_outer_transaction(tmp_path):
+    store = Store(tmp_path / 'nested.db')
+    with pytest.raises(RuntimeError), store.transaction():
+        store.kv_set('outer', 1)
+        with store.transaction():
+            store.kv_set('inner', 2)
+        raise RuntimeError('fail after nested release')
+    assert store.kv_get('outer') is None
+    assert store.kv_get('inner') is None
+
+
+def test_caught_nested_error_only_rolls_back_savepoint(tmp_path):
+    store = Store(tmp_path / 'nested.db')
+    with store.transaction():
+        store.kv_set('outer', 1)
+        with pytest.raises(ValueError), store.transaction():
+            store.kv_set('inner', 2)
+            raise ValueError('nested')
+        store.kv_set('after', 3)
+    assert store.kv_get('outer') == 1
+    assert store.kv_get('after') == 3
+    assert store.kv_get('inner') is None

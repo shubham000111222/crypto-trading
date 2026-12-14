@@ -891,7 +891,8 @@ async def test_fill_failure_boundary_holds_and_preserves_callback(engine, monkey
         await engine._on_fill(fill, pending_id=identifier)
     assert not engine.killswitch.can_open_entries()
     assert engine.store.has_pending_fill()
-    assert engine.store.kv_get('fill_processing:' + identifier) is not None
+    # Processing claim rolls back with the failed accounting transaction.
+    assert engine.store.kv_get('fill_processing:' + identifier) is None
     assert engine.store.fills() == []
     event = engine.store.events(kinds=['fill_application_failed'])[0]['payload']
     assert event['error_type'] == error.__name__ and event['recovery_required']
@@ -974,7 +975,205 @@ async def test_cancelled_fill_keeps_processing_claim_and_original_cancellation(e
         await task
     assert engine.store.has_pending_fill()
     assert engine.store.kv_get('fill_processing:' + identifier) is not None
-    assert engine.store.fills() == []
+    # Accounting committed before the awaited protection work. Its receipt
+    # distinguishes applied economics from unresolved external protection.
+    assert len(engine.store.fills()) == 1
+    assert engine.store.kv_get('fill_accounted:' + identifier) is not None
     assert not engine.killswitch.can_open_entries()
     if diagnostic_fault != 'fault-write':
         assert engine.store.has_execution_observation_fault()
+
+
+@pytest.mark.parametrize('failure_point', ['record-fill', 'checkpoint'])
+async def test_atomic_fill_failure_restores_memory_positions_cash_and_plan(engine, monkeypatch, failure_point):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    fill = Fill(order_id='atomic-entry', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+                price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    plan = EntryPlan(symbol=fill.symbol, strategy=fill.strategy, stop=Decimal('90'), target=Decimal('120'))
+    engine.om.plans[fill.order_id] = plan
+    identifier = engine.store.journal_pending_fill(fill)
+    cash = engine.ledger.cash
+    original = engine.store.kv_set
+
+    def fail_checkpoint(key, *args, **kwargs):
+        if key == 'accounting_checkpoint_v1':
+            raise OSError('checkpoint failed')
+        return original(key, *args, **kwargs)
+
+    def fail_record(*args, **kwargs):
+        raise OSError('record failed')
+
+    if failure_point == 'record-fill':
+        monkeypatch.setattr(engine.om, 'record_fill', fail_record)
+    else:
+        monkeypatch.setattr(engine.store, 'kv_set', fail_checkpoint)
+    with pytest.raises(OSError):
+        await engine._on_fill(fill, pending_id=identifier)
+    assert engine.ledger.cash == cash
+    assert engine.ledger.fees_paid == 0
+    assert engine.ledger.open_positions == []
+    assert engine.store.open_positions() == []
+    assert engine.store.fills() == []
+    assert engine.store.kv_get('accounting_checkpoint_v1') is None
+    assert engine.om.plans[fill.order_id] is plan
+    assert engine.store.has_pending_fill()
+    assert not engine.killswitch.can_open_entries()
+
+
+async def test_committed_accounting_is_visible_before_protection_without_write_lock(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    fill = Fill(order_id='atomic-entry', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+                price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    engine.om.plans[fill.order_id] = EntryPlan(symbol=fill.symbol, strategy=fill.strategy,
+                                               stop=Decimal('90'), target=Decimal('120'))
+    identifier = engine.store.journal_pending_fill(fill)
+    cash = engine.ledger.cash
+    called = []
+
+    async def protection(pos):
+        called.append(pos)
+        assert not engine.store._conn.in_transaction
+        assert len(engine.store.fills()) == len(engine.store.open_positions()) == 1
+        assert engine.store.has_pending_fill()
+        assert engine.store.kv_get('fill_accounted:' + identifier) is not None
+        assert Decimal(engine.store.kv_get('accounting_checkpoint_v1')['totals']['cash']) == cash - 101
+
+    monkeypatch.setattr(engine, '_ensure_protection', protection)
+    await engine._on_fill(fill, pending_id=identifier)
+    assert len(called) == 1
+    assert not engine.store.has_pending_fill()
+    assert engine.ledger.cash == cash - 101
+    # A duplicate callback identity cannot apply the economics again.
+    with pytest.raises(ValueError):
+        await engine._on_fill(fill, pending_id=identifier)
+    assert engine.ledger.cash == cash - 101
+    assert len(engine.store.fills()) == 1
+
+
+async def test_checkpoint_restores_cash_with_open_positions_and_refuses_stale_writer(fast_cfg):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    path = fast_cfg.settings.db_path
+    first = await Engine.build(fast_cfg, clock=SimClock(START), store=Store(path))
+    stale = await Engine.build(fast_cfg, clock=SimClock(START), store=Store(path))
+    fill = Fill(order_id='restart-entry', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+                price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    first.om.plans[fill.order_id] = EntryPlan(symbol=fill.symbol, strategy=fill.strategy,
+                                              stop=Decimal('90'), target=Decimal('120'))
+    identifier = first.store.journal_pending_fill(fill)
+    await first._on_fill(fill, pending_id=identifier)
+    cash = first.ledger.cash
+    fees = first.ledger.fees_paid
+    first.close()
+    restored = await Engine.build(fast_cfg, clock=SimClock(START), store=Store(path))
+    assert restored.ledger.cash == cash
+    assert restored.ledger.fees_paid == fees
+    assert len(restored.ledger.open_positions) == 1
+    other = Fill(order_id='stale-entry', symbol='ETH/USDT', strategy='S1', side=Side.BUY,
+                 price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    pending = stale.store.journal_pending_fill(other)
+    with pytest.raises(ValueError, match='another writer'):
+        await stale._on_fill(other, pending_id=pending)
+    assert len(restored.store.fills()) == 1
+    assert not stale.killswitch.can_open_entries()
+    stale.close()
+    restored.close()
+
+
+async def test_failed_sell_checkpoint_rolls_back_close_risk_and_original_position(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    buy = Fill(order_id='atomic-buy', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+               price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    engine.om.plans[buy.order_id] = EntryPlan(symbol=buy.symbol, strategy=buy.strategy,
+                                             stop=Decimal('90'), target=Decimal('120'))
+    await engine._on_fill(buy, pending_id=engine.store.journal_pending_fill(buy))
+    original_pos = engine.ledger.get(buy.symbol, buy.strategy)
+    cash = engine.ledger.cash
+    checkpoint = engine.store.kv_get('accounting_checkpoint_v1')
+    sell = Fill(order_id='atomic-sell', symbol=buy.symbol, strategy=buy.strategy, side=Side.SELL,
+                price=Decimal('90'), qty=Decimal('1'), fee=Decimal('1'), ts=START, reason='stop')
+    identifier = engine.store.journal_pending_fill(sell)
+    original = engine.store.kv_set
+
+    def fail_checkpoint(key, *args, **kwargs):
+        if key == 'accounting_checkpoint_v1':
+            raise OSError('checkpoint failed')
+        return original(key, *args, **kwargs)
+
+    monkeypatch.setattr(engine.store, 'kv_set', fail_checkpoint)
+    with pytest.raises(OSError):
+        await engine._on_fill(sell, pending_id=identifier)
+    assert engine.ledger.get(buy.symbol, buy.strategy) is original_pos
+    assert original_pos.qty == 1
+    assert engine.ledger.cash == cash
+    assert engine.ledger.closed_trades == []
+    assert len(engine.store.open_positions()) == 1
+    assert len(engine.store.fills()) == 1
+    assert engine.store.kv_get('accounting_checkpoint_v1') == checkpoint
+    assert engine.store.kv_get('fill_accounted:' + identifier) is None
+    assert not engine.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('when,committed', [('before-commit', False), ('during-protection', True)])
+def test_process_death_preserves_atomic_engine_accounting_and_pending_hold(tmp_path, when, committed):
+    import os
+    import subprocess
+    import sys
+
+    path = tmp_path / 'accounting.db'
+    script = '''
+import asyncio, os, sys
+from datetime import UTC, datetime
+from decimal import Decimal
+from tradebot.config import load_config
+from tradebot.core.clock import SimClock
+from tradebot.core.models import Fill, Side
+from tradebot.core.store import Store
+from tradebot.engine import Engine
+from tradebot.portfolio.ledger import EntryPlan
+async def main():
+    cfg = load_config(environ={}, overrides={'data_dir':sys.argv[3], 'report':{'dir':sys.argv[3]+'/reports'}})
+    store = Store(sys.argv[1])
+    engine = await Engine.build(cfg, clock=SimClock(datetime(2024,1,1,tzinfo=UTC)), store=store)
+    fill = Fill(order_id='crash-entry',symbol='BTC/USDT',strategy='S1',side=Side.BUY,
+                price=Decimal('100'),qty=Decimal('1'),fee=Decimal('1'),ts=engine.clock.now())
+    engine.om.plans[fill.order_id] = EntryPlan(symbol=fill.symbol,strategy=fill.strategy,
+                                                stop=Decimal('90'),target=Decimal('120'))
+    identifier = store.journal_pending_fill(fill)
+    original = store.kv_set
+    def save(key,*args,**kwargs):
+        if key == 'accounting_checkpoint_v1' and sys.argv[2] == 'before-commit':
+            os._exit(73)
+        return original(key,*args,**kwargs)
+    store.kv_set = save
+    async def protection(pos):
+        os._exit(73)
+    engine._ensure_protection = protection
+    await engine._on_fill(fill,pending_id=identifier)
+asyncio.run(main())
+'''
+    result = subprocess.run([sys.executable, '-c', script, str(path), when, str(tmp_path / 'runtime')],
+                            env=os.environ.copy(), timeout=20)
+    assert result.returncode == 73
+    store = Store(path)
+    assert len(store.open_positions()) == len(store.fills()) == int(committed)
+    assert (store.kv_get('accounting_checkpoint_v1') is not None) is committed
+    assert store.has_pending_fill()
+    with store.transaction() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM kv WHERE key LIKE 'fill_accounted:%'").fetchone()[0] == int(committed)
+    store.close()
