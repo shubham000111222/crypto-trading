@@ -1,5 +1,7 @@
 # tradebot
 
+Status: alpha / work in progress (not live-ready)
+
 A paper-first crypto trading and research system: real-time multi-coin market data,
 rule-based strategies, a 17-check risk engine with a four-level kill switch, a
 paper exchange that is deliberately pessimistic, a Decimal accounting ledger, daily
@@ -46,6 +48,17 @@ are reported as failures (see [Results](#results-so-far)).
 phase by phase, with the command and the pass criterion for each. The self-healing and
 self-sustaining sections (§20–21) have their own status sheet:
 [`docs/BUILD_PLAN_20_21.md`](docs/BUILD_PLAN_20_21.md).
+
+## Highlights
+
+- 17-check risk engine (including the cost budget), with a four-level persisted kill switch and a separate watchdog process; independent venue verification remains unfinished.
+- One engine code path for backtest, paper and live adapters; shared code is not a claim of verified live execution parity.
+- Validation gates include walk-forward evaluation, actual cost-stress reruns, deflated Sharpe and parity tests.
+- Honest results: the included strategy runs fail the validation gates; no profitability or live-readiness claim is made.
+
+**Public roadmap:** [Remaining work](docs/REMAINING_WORK.md) · [Implementation checklist](docs/CHECKLIST.md).
+
+![dashboard](docs/img/dashboard.png)
 
 ## Quick start (no keys, no network, no real money)
 
