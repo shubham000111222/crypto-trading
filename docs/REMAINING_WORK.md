@@ -250,3 +250,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Serialize manager entry quota reservations in SQLite before adapter attempts; unresolved/rejected attempts retain capacity, and event-bound accepted/recovered transitions replace reservations atomically without double counting. Direct adapter/global venue quota coverage remains open.
 
 - [x] Active reflected quota slots require matching accepted event type/identity/time/link; missing/changed event history refuses counts/reservation. Local checks do not authenticate history or solve full backlog.
+
+- [x] Accepted/recovered order persistence failure now holds through original guard and raises a non-retry submission-persistence error; local transient-shaped failures cannot trigger blind resend.

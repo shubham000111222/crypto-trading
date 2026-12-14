@@ -84,6 +84,10 @@ class OrderStats:
         }
 
 
+class SubmissionPersistenceError(RuntimeError):
+    """Venue acceptance observed but local persistence failed; never a resend signal."""
+
+
 class OrderManager:
     def __init__(
         self,
@@ -247,6 +251,34 @@ class OrderManager:
             self.store.bind_exit_position(request.client_order_id, position_id, symbol, strategy)
         return await self._place(request)
 
+    def _persist_accepted_order(self, order: Order, request: OrderRequest, *,
+                                reservation_id: str | None, attempt: int, recovered: bool = False) -> None:
+        """Store local acceptance atomically; local failure must never cause retry I/O."""
+        try:
+            with self.store.transaction():
+                self.store.upsert_order(order)
+                payload = ({"client_order_id": request.client_order_id} if recovered else order.to_dict())
+                event = self.store.log_event(
+                    "order_recovered" if recovered else "order_submitted",
+                    payload | {"attempt": attempt, "quota_reservation_id": reservation_id},
+                    actor="execution", ts=self.clock.now())
+                if reservation_id is not None:
+                    self.store.reflect_entry_quota(reservation_id, request.client_order_id, event)
+        except BaseException as exc:
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+            with suppress(BaseException):
+                self.store.log_event("accepted_order_persistence_failed", {
+                    "client_order_id": request.client_order_id, "error_type": type(exc).__name__,
+                    "recovered": recovered, "recovery_required": True}, level="CRIT", actor="execution",
+                    ts=self.clock.now())
+            if not isinstance(exc, Exception):
+                raise
+            # A TransientExchangeError thrown by local instrumentation/storage
+            # must not enter the adapter retry branch after venue acceptance.
+            raise SubmissionPersistenceError("accepted order persistence failed; reconciliation required") from exc
+
     # --- core placement with retries -------------------------------------
     async def _place(self, request: OrderRequest) -> Order | None:
         if type(request.reduce_only) is not bool:
@@ -397,18 +429,9 @@ class OrderManager:
                         actor="execution",
                     )
                     return None
+                self._persist_accepted_order(order, request, reservation_id=reservation_id, attempt=attempt)
                 self.stats.submitted += 1
                 self.orders_window.add()
-                with self.store.transaction():
-                    self.store.upsert_order(order)
-                    accepted_event_id = self.store.log_event(
-                        "order_submitted",
-                        order.to_dict() | {"attempt": attempt, "quota_reservation_id": reservation_id},
-                        actor="execution",
-                        ts=self.clock.now(),
-                    )
-                    if reservation_id is not None:
-                        self.store.reflect_entry_quota(reservation_id, request.client_order_id, accepted_event_id)
                 return order
             except TransientExchangeError as exc:
                 self.stats.errors += 1
@@ -442,17 +465,8 @@ class OrderManager:
                     existing = None
                     lookup_ok = False  # a conflicting result is not authoritative absence
                 if existing is not None:
-                    with self.store.transaction():
-                        self.store.upsert_order(existing)
-                        accepted_event_id = self.store.log_event(
-                            "order_recovered",
-                            {"client_order_id": request.client_order_id, "attempt": attempt,
-                             "quota_reservation_id": reservation_id},
-                            actor="execution",
-                            ts=self.clock.now(),
-                        )
-                        if reservation_id is not None:
-                            self.store.reflect_entry_quota(reservation_id, request.client_order_id, accepted_event_id)
+                    self._persist_accepted_order(existing, request, reservation_id=reservation_id,
+                                                 attempt=attempt, recovered=True)
                     return existing
                 # Only the in-process simulator can currently prove an order was not
                 # accepted. No production adapter has demonstrated authoritative absence.

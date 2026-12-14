@@ -1523,3 +1523,62 @@ async def test_unreadable_execution_window_latches_hold_not_zero_counts(engine, 
         _ = engine.om.orders_last_minute
     assert not engine.killswitch.can_open_entries()
     assert engine.store.has_execution_observation_fault()
+
+
+@pytest.mark.parametrize('recovered', [False, True])
+@pytest.mark.parametrize('stage', ['order', 'event', 'reflection', 'transient-instrumentation'])
+async def test_accepted_order_persistence_failure_holds_without_resubmission(engine, monkeypatch, stage, recovered):
+    from decimal import Decimal
+
+    from tradebot.core.models import Order, OrderRequest, OrderStatus, OrderType, Side
+    from tradebot.execution.adapters.base import TransientExchangeError
+    from tradebot.execution.order_manager import SubmissionPersistenceError
+
+    request = OrderRequest(symbol='BTC/USDT', side=Side.BUY, qty=Decimal('.1'), type=OrderType.MARKET,
+                            strategy='S1', client_order_id='accepted-unpersisted')
+    order = Order(client_order_id=request.client_order_id, symbol=request.symbol, side=request.side,
+                  type=request.type, qty=request.qty, strategy=request.strategy, status=OrderStatus.SUBMITTED,
+                  exchange_order_id='venue-accepted', price=None)
+    calls = []
+
+    async def place(req):
+        calls.append(req)
+        if recovered:
+            raise TransientExchangeError('response lost after venue acceptance')
+        return order
+
+    async def lookup(cid):
+        return order
+
+    original_log = engine.store.log_event
+
+    def log(kind, *args, **kwargs):
+        if stage == 'event' and kind in ('order_submitted', 'order_recovered'):
+            raise OSError('acceptance event persistence failed')
+        return original_log(kind, *args, **kwargs)
+
+    def persist(*args, **kwargs):
+        if stage == 'transient-instrumentation':
+            raise TransientExchangeError('local hook failed, not venue transport')
+        raise OSError('local persistence failed')
+
+    monkeypatch.setattr(engine.adapter, 'place_order', place)
+    monkeypatch.setattr(engine.adapter, 'get_order', lookup)
+    monkeypatch.setattr(engine.store, 'log_event', log)
+    if stage in ('order', 'transient-instrumentation'):
+        monkeypatch.setattr(engine.store, 'upsert_order', persist)
+    elif stage == 'reflection':
+        monkeypatch.setattr(engine.store, 'reflect_entry_quota', persist)
+    with pytest.raises(SubmissionPersistenceError, match='reconciliation required'):
+        await engine.om._place(request)
+    assert len(calls) == 1
+    assert engine.store.count_events('order_submitted') == 0
+    assert engine.store.count_events('order_recovered') == 0
+    assert engine.store.open_orders() == []
+    with engine.store.transaction() as conn:
+        row = conn.execute('SELECT reflected,accepted_event_id FROM entry_quota_reservations').fetchone()
+        assert row['reflected'] == 0 and row['accepted_event_id'] is None
+    assert engine.store.execution_window_counts(now=START, reject_seconds=300)['minute'] == 1
+    assert not engine.killswitch.can_open_entries()
+    assert engine.store.has_execution_observation_fault()
+    assert engine.store.events(kinds=['accepted_order_persistence_failed'])
