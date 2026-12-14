@@ -1289,3 +1289,48 @@ async def test_stopped_trade_cooldown_is_committed_with_close_and_restored(fast_
                                   store=Store(fast_cfg.settings.db_path))
     assert restored._cooldowns[buy.symbol] == expected
     restored.close()
+
+
+@pytest.mark.parametrize('fault', ['cash', 'fees', 'nonfinite-cash', 'qty', 'entry', 'position-fees',
+                                  'row-id', 'missing', 'wrong-key'])
+async def test_memory_drift_cannot_be_blessed_by_next_fill_checkpoint(engine, fault):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    buy = Fill(order_id='memory-buy', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+               price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    engine.om.plans[buy.order_id] = EntryPlan(symbol=buy.symbol, strategy=buy.strategy,
+                                             stop=Decimal('90'), target=Decimal('120'))
+    await engine._on_fill(buy, pending_id=engine.store.journal_pending_fill(buy))
+    checkpoint = engine.store.kv_get('accounting_checkpoint_v1')
+    pos = engine.ledger.get(buy.symbol, buy.strategy)
+    if fault == 'cash':
+        engine.ledger.cash += 1
+    elif fault == 'fees':
+        engine.ledger.fees_paid += 1
+    elif fault == 'nonfinite-cash':
+        engine.ledger.cash = Decimal('NaN')
+    elif fault == 'qty':
+        pos.qty += 1
+    elif fault == 'entry':
+        pos.avg_entry += 1
+    elif fault == 'position-fees':
+        pos.fees += 1
+    elif fault == 'row-id':
+        pos.persisted_id += 1
+    elif fault == 'missing':
+        engine.ledger.positions.clear()
+    else:
+        engine.ledger.positions[('BTC/USDT', 'wrong-strategy')] = engine.ledger.positions.pop((buy.symbol, buy.strategy))
+    sell = Fill(order_id='memory-sell', symbol=buy.symbol, strategy=buy.strategy, side=Side.SELL,
+                price=Decimal('110'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    identifier = engine.store.journal_pending_fill(sell)
+    with pytest.raises(ValueError, match='in-memory'):
+        await engine._on_fill(sell, pending_id=identifier)
+    assert len(engine.store.fills()) == 1
+    assert engine.store.kv_get('accounting_checkpoint_v1') == checkpoint
+    assert engine.store.kv_get('fill_accounted:' + identifier) is None
+    assert engine.store.has_pending_fill()
+    assert not engine.killswitch.can_open_entries()

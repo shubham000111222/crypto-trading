@@ -904,6 +904,31 @@ class Engine:
                           "recovery_required": True}, level="CRIT", actor="ledger")
             raise
 
+    def _require_checkpoint_memory(self) -> None:
+        """Do not bless memory drift as new accounting on the next callback."""
+        checkpoint = self._accounting_checkpoint
+        if checkpoint is None:
+            return  # Legacy/unverified baseline is not reconstructed here.
+        for name, raw in checkpoint["totals"].items():
+            value = getattr(self.ledger, name)
+            if not isinstance(value, Decimal) or not value.is_finite() or value != Decimal(raw):
+                raise ValueError("in-memory accounting totals differ from checkpoint; recovery required")
+        positions: list[dict[str, Any]] = []
+        for key, pos in self.ledger.positions.items():
+            if key != (pos.symbol, pos.strategy) or type(pos.persisted_id) is not int or pos.persisted_id <= 0:
+                raise ValueError("in-memory position identity differs from checkpoint")
+            for name in ("qty", "avg_entry", "fees", "realized_pnl"):
+                value = getattr(pos, name)
+                if not isinstance(value, Decimal) or not value.is_finite():
+                    raise ValueError("invalid in-memory position economics")
+            positions.append({"id": pos.persisted_id, "symbol": pos.symbol, "strategy": pos.strategy,
+                              "opened_at": iso(pos.opened_at), "qty": to_str(pos.qty),
+                              "avg_entry": to_str(pos.avg_entry), "fees": to_str(pos.fees),
+                              "realized_pnl": to_str(pos.realized_pnl)})
+        positions.sort(key=lambda row: row["id"])
+        if positions != checkpoint["positions"]:
+            raise ValueError("in-memory position economics differ from checkpoint; recovery required")
+
     async def _apply_pending_fill(self, fill: Fill, *, pending_id: str) -> None:
         self.stats.fills += 1
         try:
@@ -924,6 +949,7 @@ class Engine:
                 if (self._accounting_checkpoint is not None
                         and self._accounting_checkpoint["positions"] != self.store.accounting_position_state()):
                     raise ValueError("accounting checkpoint position state changed; recovery required")
+                self._require_checkpoint_memory()
                 self._commit_fill_accounting(fill, pending_id=pending_id)
                 checkpoint = {
                     "version": 2,

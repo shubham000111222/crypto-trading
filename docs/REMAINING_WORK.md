@@ -238,3 +238,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Read-only pending-fill inspection cross-checks accounted receipts/claims, reports local accounting-recorded vs unaccounted-or-legacy stages, and refuses inconsistent/oversized receipts without replay/release authority.
 
 - [x] Bind newly accounted callbacks to exact local fill-row IDs and record snapshots in the accounting transaction; normal completion/read-only inspection refuse missing/changed bindings or fill rows. Not venue-ID authority.
+
+- [x] Before normal fill accounting, compare in-memory monetary totals and serialized position economics/identities against the current checkpoint; refuse drift without blessing a new checkpoint.
