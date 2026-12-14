@@ -1582,3 +1582,61 @@ async def test_accepted_order_persistence_failure_holds_without_resubmission(eng
     assert not engine.killswitch.can_open_entries()
     assert engine.store.has_execution_observation_fault()
     assert engine.store.events(kinds=['accepted_order_persistence_failed'])
+
+
+@pytest.mark.parametrize('stage', ['rate-wait', 'placement', 'lookup', 'backoff'])
+@pytest.mark.parametrize('diagnostics_fail', [False, True])
+async def test_manager_cancellation_preserves_uncertainty_and_original_exception(engine, monkeypatch, stage, diagnostics_fail):
+    import asyncio
+    from decimal import Decimal
+
+    from tradebot.core.models import OrderRequest, OrderType, Side
+    from tradebot.execution.adapters.base import TransientExchangeError
+
+    entered = asyncio.Event()
+    calls = []
+
+    async def pause(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def place(req):
+        calls.append(req)
+        if stage == 'placement':
+            await pause()
+        raise TransientExchangeError('response uncertain')
+
+    async def lookup(*args):
+        if stage == 'lookup':
+            await pause()
+        return None
+
+    monkeypatch.setattr(engine.adapter, 'place_order', place)
+    monkeypatch.setattr(engine.adapter, 'get_order', lookup)
+    if stage in ('rate-wait', 'backoff'):
+        monkeypatch.setattr(engine.clock, 'sleep', pause)
+    if stage == 'rate-wait':
+        monkeypatch.setattr(engine.om.bucket, 'try_acquire', lambda: False)
+        monkeypatch.setattr(engine.om.bucket, 'time_until', lambda: .1)
+    request = OrderRequest(symbol='BTC/USDT', side=Side.BUY, qty=Decimal('.1'), type=OrderType.MARKET,
+                            strategy='S1', client_order_id='manager-canceled')
+    task = asyncio.create_task(engine.om._place(request))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    if diagnostics_fail:
+        def fail(*args, **kwargs):
+            raise OSError('diagnostics unavailable')
+        monkeypatch.setattr(engine.store, 'latch_execution_observation_fault', fail)
+        monkeypatch.setattr(engine.store, 'log_event', fail)
+    task.cancel('manager interrupted')
+    with pytest.raises(asyncio.CancelledError, match='manager interrupted'):
+        await task
+    assert not engine.killswitch.can_open_entries()
+    assert len(calls) == (0 if stage == 'rate-wait' else 1)
+    with engine.store.transaction() as conn:
+        records = conn.execute('SELECT reflected FROM entry_quota_reservations').fetchall()
+    assert len(records) == (0 if stage == 'rate-wait' else 1)
+    assert all(row['reflected'] == 0 for row in records)
+    assert engine.store.count_events('order_submitted') == 0
+    if not diagnostics_fail:
+        assert engine.store.has_execution_observation_fault()
+        assert engine.store.events(kinds=['submission_interrupted'])

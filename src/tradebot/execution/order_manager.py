@@ -281,6 +281,21 @@ class OrderManager:
 
     # --- core placement with retries -------------------------------------
     async def _place(self, request: OrderRequest) -> Order | None:
+        try:
+            return await self._place_checked(request)
+        except BaseException as exc:
+            # A manager interruption cannot establish whether an adapter call,
+            # its callbacks or outcome lookup already produced side effects.
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+            with suppress(BaseException):
+                self.store.log_event("submission_interrupted", {
+                    "client_order_id": request.client_order_id, "error_type": type(exc).__name__,
+                    "recovery_required": True}, level="CRIT", actor="execution", ts=self.clock.now())
+            raise
+
+    async def _place_checked(self, request: OrderRequest) -> Order | None:
         if type(request.reduce_only) is not bool:
             self.store.log_event(
                 "autonomy_refused", {"action": "invalid_reduce_only", "reason": "reduce_only must be boolean",
