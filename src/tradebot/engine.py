@@ -1204,6 +1204,7 @@ class Engine:
                                   "strategy": pos.strategy, "qty": str(request.qty),
                                   "stop_price": str(request.stop_price)},
             )
+            self.om.bind_request_context(request, mode=self.adapter.mode)
             order = await self.adapter.place_order(request)
             if (not isinstance(order, Order) or order.client_order_id != request.client_order_id
                     or order.symbol != request.symbol or order.strategy != request.strategy

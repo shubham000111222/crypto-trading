@@ -266,3 +266,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Enforce cumulative locally accounted entry quantity against retained request within engine accounting transaction, using exact callback bindings and bounded history; refuse unbound/corrupt/oversized history. Venue-ID deduplication and authenticated restart recovery remain open.
 
 - [x] Retain immutable bounded request context for every manager placement (including exits and planless entries) before adapter I/O; process-bound callbacks validate request identity and cumulative local quantity before accounting. Legacy/restart/direct adapter coverage and venue IDs remain open.
+
+- [x] Engine protective-stop placement binds immutable request context before adapter I/O with actual adapter mode, retaining its separate unresolved-submission fence; protective callbacks now participate in process-bound request/cumulative checks.

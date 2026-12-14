@@ -1868,3 +1868,62 @@ async def test_all_manager_requests_refuse_adapter_io_when_intent_retention_fail
         await engine.om._place(request)
     assert calls == []
     assert not engine.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('fault', ['none', 'retention', 'callback-qty', 'missing-row'])
+async def test_protective_request_binding_precedes_io_and_covers_callbacks(engine, monkeypatch, fault):
+    import json
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tradebot.core.models import Fill, Order, OrderStatus, Position, Side
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+    engine.store.save_position(pos)
+    calls = []
+
+    async def place(request):
+        calls.append(request)
+        with engine.store.transaction() as conn:
+            row = conn.execute('SELECT payload FROM order_request_intents WHERE client_order_id=?',
+                               (request.client_order_id,)).fetchone()
+        payload = json.loads(row['payload'])
+        assert payload['mode'] == 'testnet'
+        assert payload['request']['qty'] == '1'
+        assert payload['request']['stop_price'] == str(request.stop_price)
+        assert engine.store.has_pending_submission()
+        return Order(client_order_id=request.client_order_id, symbol=request.symbol, strategy=request.strategy,
+                     side=request.side, type=request.type, qty=request.qty, price=None,
+                     stop_price=request.stop_price, reduce_only=True, status=OrderStatus.SUBMITTED)
+
+    def fail(*args, **kwargs):
+        raise OSError('protection request retention failed')
+
+    original = engine.adapter
+    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place, get_market_rules=original.get_market_rules)
+    if fault == 'retention':
+        monkeypatch.setattr('tradebot.execution.order_manager.retain_request', fail)
+    try:
+        if fault == 'retention':
+            with pytest.raises(OSError, match='retention'):
+                await engine._ensure_protection(pos)
+            assert calls == []
+            assert engine.store.has_pending_submission()
+            assert not engine.killswitch.can_open_entries()
+            return
+        await engine._ensure_protection(pos)
+        fill = Fill(order_id=pos.stop_order_id, symbol=pos.symbol, strategy=pos.strategy, side=Side.SELL,
+                    price=Decimal('90'), qty=Decimal('2') if fault == 'callback-qty' else Decimal('.1'),
+                    fee=Decimal('0'), ts=START)
+        if fault == 'missing-row':
+            with engine.store.transaction() as conn:
+                conn.execute('DELETE FROM order_request_intents')
+        if fault == 'none':
+            engine.om.require_fill_request(fill)
+        else:
+            with pytest.raises(ValueError):
+                engine.om.require_fill_request(fill)
+            assert not engine.killswitch.can_open_entries()
+    finally:
+        engine.adapter = original

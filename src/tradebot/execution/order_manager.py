@@ -423,8 +423,7 @@ class OrderManager:
                 self._retained_plan_digests[request.client_order_id] = retain_entry_plan(
                     self.store, request, self.plans[request.client_order_id], mode=self._initial_mode.value)
                 self._entry_request_digests[request.client_order_id] = self._retained_plan_digests[request.client_order_id]
-            self._request_digests[request.client_order_id] = retain_request(
-                self.store, request, mode=self._initial_mode.value)
+            self.bind_request_context(request, mode=self._initial_mode)
             reservation_id = None
             if not request.reduce_only:
                 try:
@@ -605,6 +604,16 @@ class OrderManager:
 
     def _record_filled_entry(self, order: Order, plan: Any) -> None:
         self.pending.pop(order.client_order_id, None)
+
+    def bind_request_context(self, request: OrderRequest, *, mode: Mode) -> None:
+        """Retain a request before manager or engine protective placement I/O."""
+        try:
+            self._request_digests[request.client_order_id] = retain_request(self.store, request, mode=mode.value)
+        except BaseException:
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+            raise
 
     def require_fill_request(self, fill: Fill) -> None:
         if fill.order_id not in self._request_digests and fill.order_id not in self._entry_request_digests:
