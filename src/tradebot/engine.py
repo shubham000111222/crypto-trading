@@ -972,7 +972,8 @@ class Engine:
             self._log("slippage_record_failed", {"error": str(exc)}, level="WARN", actor="execution")
         saved_ledger = deepcopy(self.ledger)
         original_positions = dict(self.ledger.positions)
-        saved_manager = (deepcopy(self.om.stats), dict(self.om.plans), dict(self.om.pending))
+        saved_manager = (deepcopy(self.om.stats), dict(self.om.plans), dict(self.om.pending),
+                         dict(self.om._retained_plan_digests))
         saved_cooldowns = dict(self._cooldowns)
         saved_exiting = dict(self._exiting)
         saved_stats = deepcopy(self.stats)
@@ -1004,7 +1005,8 @@ class Engine:
                     setattr(original, item.name, getattr(saved, item.name))
                 saved_ledger.positions[key] = original
             self.ledger.__dict__.update(saved_ledger.__dict__)
-            self.om.stats, self.om.plans, self.om.pending = saved_manager
+            (self.om.stats, self.om.plans, self.om.pending,
+             self.om._retained_plan_digests) = saved_manager
             self._cooldowns = saved_cooldowns
             self._exiting = saved_exiting
             self.stats = saved_stats

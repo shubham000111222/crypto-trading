@@ -112,3 +112,27 @@ def read_entry_plan(path: Path, client_order_id: str) -> dict[str, Any]:
         return {'digest': digest, 'context': payload, 'safe_to_replay': False, 'safe_to_clear_hold': False}
     finally:
         conn.close()
+
+
+def require_retained_plan(store: Store, client_order_id: str, plan: Any, digest: str) -> None:
+    """Check the live plan against its submission binding, without adopting it."""
+    with store.transaction() as conn:
+        size = conn.execute('SELECT length(CAST(payload AS BLOB)), length(CAST(digest AS BLOB)) '
+                            'FROM entry_plan_intents WHERE client_order_id=?', (client_order_id,)).fetchone()
+        if size is None or size[0] is None or size[0] > 65536 or size[1] != 64:
+            raise ValueError('retained entry-plan binding missing or invalid')
+        row = conn.execute('SELECT digest,payload FROM entry_plan_intents WHERE client_order_id=?',
+                           (client_order_id,)).fetchone()
+        text = row['payload']
+        payload = json.loads(text)
+        _validate(payload, client_order_id)
+        if (row['digest'] != digest or hashlib.sha256(text.encode()).hexdigest() != digest
+                or _encode(payload) != text):
+            raise ValueError('retained entry-plan binding changed')
+        if not isinstance(plan, EntryPlan):
+            raise ValueError('live entry-plan missing or invalid')
+        details = asdict(plan)
+        for field in ('stop', 'target', 'atr'):
+            details[field] = str(details[field])
+        if details != payload['plan']:
+            raise ValueError('live entry-plan differs from retained submission context')

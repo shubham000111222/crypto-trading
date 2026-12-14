@@ -1682,3 +1682,47 @@ async def test_entry_plan_retention_precedes_adapter_and_failure_prevents_submis
         assert order is not None
         assert len(calls) == 1
     engine.close()
+
+
+@pytest.mark.parametrize('fault', ['none', 'memory', 'missing-memory', 'stored', 'missing-stored'])
+async def test_fill_plan_consumption_requires_unchanged_submission_binding(engine, monkeypatch, fault):
+    from decimal import Decimal
+
+    from tradebot.core.models import Order, OrderStatus, OrderType, Side, Signal
+    from tradebot.portfolio.ledger import EntryPlan
+
+    signal = Signal(id='bound-plan', strategy='S1', symbol='BTC/USDT', timeframe='15m',
+                    side=Side.BUY, entry_type=OrderType.MARKET, ts=START,
+                    stop=Decimal('90'), target=Decimal('120'))
+    plan = EntryPlan(symbol=signal.symbol, strategy=signal.strategy, signal_id=signal.id,
+                     stop=signal.stop, target=signal.target)
+
+    async def place(req):
+        return Order(client_order_id=req.client_order_id, symbol=req.symbol, side=req.side, type=req.type,
+                     qty=req.qty, price=req.price, strategy=req.strategy, signal_id=req.signal_id,
+                     status=OrderStatus.SUBMITTED)
+
+    monkeypatch.setattr(engine.adapter, 'place_order', place)
+    order = await engine.om.submit_entry(signal, Decimal('.1'), plan=plan)
+    assert order is not None
+    cid = order.client_order_id
+    if fault == 'memory':
+        plan.stop = Decimal('80')
+    elif fault == 'missing-memory':
+        engine.om.plans.pop(cid)
+    elif fault in ('stored', 'missing-stored'):
+        with engine.store.transaction() as conn:
+            if fault == 'stored':
+                conn.execute("UPDATE entry_plan_intents SET digest=? WHERE client_order_id=?", ('0' * 64, cid))
+            else:
+                conn.execute('DELETE FROM entry_plan_intents WHERE client_order_id=?', (cid,))
+    if fault == 'none':
+        assert engine.om.plan_for(cid) is plan
+        assert engine.om.plan_for(cid) is None  # Later partial fills reuse the existing position.
+    else:
+        with pytest.raises(ValueError):
+            engine.om.plan_for(cid)
+        assert not engine.killswitch.can_open_entries()
+        assert engine.store.has_execution_observation_fault()
+        if fault != 'missing-memory':
+            assert engine.om.plans[cid] is plan

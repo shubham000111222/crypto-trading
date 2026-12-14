@@ -43,7 +43,7 @@ from .adapters.base import (
     TransientExchangeError,
 )
 from .adapters.paper import PaperAdapter
-from .entry_plans import retain_entry_plan
+from .entry_plans import require_retained_plan, retain_entry_plan
 from .rate_limit import SlidingWindowCounter, TokenBucket
 
 log = get_logger(__name__)
@@ -120,6 +120,7 @@ class OrderManager:
         self.bucket = TokenBucket(rate=10, period=1.0, now_fn=now_fn)
         self._retry_rng_backoff = self.exec_cfg.retry_backoff_seconds
         self.plans: dict[str, Any] = {}
+        self._retained_plan_digests: dict[str, str] = {}
         self._entry_admission: Callable[[OrderRequest], bool] | None = None
         self._bound_entry_admission: Callable[[OrderRequest], bool] | None = None
         if hasattr(adapter, "on_fill"):
@@ -416,7 +417,8 @@ class OrderManager:
             if not request.reduce_only and not self._entry_accounting_ready(request):
                 return None
             if not request.reduce_only and request.client_order_id in self.plans:
-                retain_entry_plan(self.store, request, self.plans[request.client_order_id], mode=self._initial_mode.value)
+                self._retained_plan_digests[request.client_order_id] = retain_entry_plan(
+                    self.store, request, self.plans[request.client_order_id], mode=self._initial_mode.value)
             reservation_id = None
             if not request.reduce_only:
                 try:
@@ -600,6 +602,16 @@ class OrderManager:
 
     def plan_for(self, order_id: str) -> Any:
         """Entry plan for a fill, removed so a later fill cannot reuse it."""
+        if order_id in self._retained_plan_digests:
+            try:
+                require_retained_plan(self.store, order_id, self.plans.get(order_id),
+                                      self._retained_plan_digests[order_id])
+            except BaseException:
+                self._initial_killswitch.latch_local_entry_hold()
+                with suppress(BaseException):
+                    self._initial_killswitch.latch_execution_observation_fault(order_id)
+                raise
+            self._retained_plan_digests.pop(order_id)
         return self.plans.pop(order_id, None)
 
     def has_pending_entry(self, symbol: str, strategy: str) -> bool:
