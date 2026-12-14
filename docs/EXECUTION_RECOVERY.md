@@ -346,3 +346,7 @@ Process-bound callbacks check this context and shared cumulative locally account
 ### Engine protective-stop binding
 
 New engine protective stops retain request context before adapter placement via the manager's shared binding method, using actual adapter mode. The separate protective submission fence and position binding remain intact. Retention failure prevents network placement and leaves uncertainty held. Subsequent normal accounting checks process-bound protective callbacks against the retained request and shared cumulative local quantity. This closes the new engine-protection bypass noted above; it does not bind legacy/restarted protective orders or arbitrary direct adapter calls and cannot establish real venue protection/recovery authority.
+
+### Atomic local protective acknowledgement
+
+Once the returned protective order validates, its order row, saved position stop-order link and engine submission acknowledgement commit together. Exceptions including cancellation restore the prior memory link; rollback retains the unresolved engine submission and pre-I/O context rather than leaving a partial local accepted state. No exchange call is inside the transaction. A failed/ambiguous commit can still leave venue acceptance or uncertain storage outcome: investigate independently, never infer absence from a restored memory link or blindly resubmit protection. No reconciliation/release authority is added.

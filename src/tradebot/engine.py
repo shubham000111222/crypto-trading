@@ -1216,10 +1216,16 @@ class Engine:
                     or not isinstance(order.filled_qty, Decimal) or not order.filled_qty.is_finite()
                     or order.filled_qty != ZERO):
                 raise ValueError("protective order acknowledgement unverified")
-            pos.stop_order_id = order.client_order_id
-            self.store.upsert_order(order)
-            self.store.save_position(pos)
-            self.store.acknowledge_order_submission(protection_intent)
+            previous_stop_order_id = pos.stop_order_id
+            try:
+                with self.store.transaction():
+                    pos.stop_order_id = order.client_order_id
+                    self.store.upsert_order(order)
+                    self.store.save_position(pos)
+                    self.store.acknowledge_order_submission(protection_intent)
+            except BaseException:
+                pos.stop_order_id = previous_stop_order_id
+                raise
         except BaseException as exc:  # includes task cancellation with unknown venue outcome
             # Hold before fallible diagnostics. Cancellation is not proof that the
             # venue rejected placement, and must never trigger a blind flatten.

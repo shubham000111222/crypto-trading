@@ -1927,3 +1927,54 @@ async def test_protective_request_binding_precedes_io_and_covers_callbacks(engin
             assert not engine.killswitch.can_open_entries()
     finally:
         engine.adapter = original
+
+
+@pytest.mark.parametrize('stage', ['order', 'position', 'acknowledgement'])
+@pytest.mark.parametrize('interrupted', [False, True])
+async def test_protective_acceptance_persistence_is_atomic_and_restores_memory(engine, monkeypatch, stage, interrupted):
+    import asyncio
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from tradebot.core.models import Order, OrderStatus, Position
+
+    pos = Position(symbol='BTC/USDT', strategy='S1', qty=Decimal('1'), avg_entry=Decimal('100'),
+                   stop=Decimal('90'), target=Decimal('120'), initial_stop=Decimal('90'), opened_at=START)
+    engine.store.save_position(pos)
+    calls = []
+
+    async def place(req):
+        calls.append(req)
+        return Order(client_order_id=req.client_order_id, symbol=req.symbol, strategy=req.strategy,
+                     side=req.side, type=req.type, qty=req.qty, price=None, stop_price=req.stop_price,
+                     reduce_only=True, status=OrderStatus.SUBMITTED)
+
+    error_type = asyncio.CancelledError if interrupted else OSError
+    method = {'order': 'upsert_order', 'position': 'save_position',
+              'acknowledgement': 'acknowledge_order_submission'}[stage]
+    original_method = getattr(engine.store, method)
+
+    def fail_after_write(*args, **kwargs):
+        original_method(*args, **kwargs)
+        raise error_type('protective acceptance persistence interrupted')
+
+    monkeypatch.setattr(engine.store, method, fail_after_write)
+    original = engine.adapter
+    engine.adapter = SimpleNamespace(mode=Mode.TESTNET, place_order=place, get_market_rules=original.get_market_rules)
+    try:
+        with pytest.raises(error_type, match='acceptance persistence'):
+            await engine._ensure_protection(pos)
+        assert len(calls) == 1
+        assert pos.stop_order_id is None
+        assert engine.store.open_positions()[0].stop_order_id is None
+        assert engine.store.has_pending_submission()
+        assert engine.store.events(kinds=['order_submission_observed']) == []
+        with engine.store.transaction() as conn:
+            assert conn.execute('SELECT COUNT(*) FROM orders WHERE client_order_id=?',
+                                (calls[0].client_order_id,)).fetchone()[0] == 0
+            assert conn.execute('SELECT COUNT(*) FROM order_request_intents WHERE client_order_id=?',
+                                (calls[0].client_order_id,)).fetchone()[0] == 1
+        assert not engine.killswitch.can_open_entries()
+        assert engine.store.has_execution_observation_fault()
+    finally:
+        engine.adapter = original
