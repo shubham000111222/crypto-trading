@@ -1640,3 +1640,45 @@ async def test_manager_cancellation_preserves_uncertainty_and_original_exception
     if not diagnostics_fail:
         assert engine.store.has_execution_observation_fault()
         assert engine.store.events(kinds=['submission_interrupted'])
+
+
+@pytest.mark.parametrize('persistence_fails', [False, True])
+async def test_entry_plan_retention_precedes_adapter_and_failure_prevents_submission(fast_cfg, monkeypatch, persistence_fails):
+    from decimal import Decimal
+
+    from tradebot.core.models import Order, OrderStatus, OrderType, Side, Signal
+    from tradebot.execution.entry_plans import read_entry_plan
+    from tradebot.portfolio.ledger import EntryPlan
+
+    engine = await Engine.build(fast_cfg, clock=SimClock(START), store=Store(fast_cfg.settings.db_path))
+    signal = Signal(id='durable-plan', strategy='S1', symbol='BTC/USDT', timeframe='15m',
+                    side=Side.BUY, entry_type=OrderType.MARKET, ts=START,
+                    stop=Decimal('90'), target=Decimal('120'))
+    plan = EntryPlan(symbol=signal.symbol, strategy=signal.strategy, signal_id=signal.id,
+                     stop=signal.stop, target=signal.target, atr=Decimal('.123456789'))
+    calls = []
+
+    async def place(req):
+        calls.append(req)
+        context = read_entry_plan(Path(fast_cfg.settings.db_path), req.client_order_id)
+        assert context['context']['plan']['atr'] == '0.123456789'
+        assert context['context']['request']['signal_id'] == signal.id
+        return Order(client_order_id=req.client_order_id, symbol=req.symbol, side=req.side, type=req.type,
+                     qty=req.qty, price=req.price, strategy=req.strategy, signal_id=req.signal_id,
+                     status=OrderStatus.SUBMITTED)
+
+    def fail(*args, **kwargs):
+        raise OSError('entry plan persistence failed')
+
+    monkeypatch.setattr(engine.adapter, 'place_order', place)
+    if persistence_fails:
+        monkeypatch.setattr('tradebot.execution.order_manager.retain_entry_plan', fail)
+        with pytest.raises(OSError, match='plan persistence'):
+            await engine.om.submit_entry(signal, Decimal('.1'), plan=plan)
+        assert calls == []
+        assert not engine.killswitch.can_open_entries()
+    else:
+        order = await engine.om.submit_entry(signal, Decimal('.1'), plan=plan)
+        assert order is not None
+        assert len(calls) == 1
+    engine.close()

@@ -43,6 +43,7 @@ from .adapters.base import (
     TransientExchangeError,
 )
 from .adapters.paper import PaperAdapter
+from .entry_plans import retain_entry_plan
 from .rate_limit import SlidingWindowCounter, TokenBucket
 
 log = get_logger(__name__)
@@ -414,6 +415,8 @@ class OrderManager:
                 return None
             if not request.reduce_only and not self._entry_accounting_ready(request):
                 return None
+            if not request.reduce_only and request.client_order_id in self.plans:
+                retain_entry_plan(self.store, request, self.plans[request.client_order_id], mode=self._initial_mode.value)
             reservation_id = None
             if not request.reduce_only:
                 try:

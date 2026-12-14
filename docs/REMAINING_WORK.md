@@ -254,3 +254,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Accepted/recovered order persistence failure now holds through original guard and raises a non-retry submission-persistence error; local transient-shaped failures cannot trigger blind resend.
 
 - [x] Manager submission boundary contains task/system/unhandled failures with original-guard hold before best-effort diagnostics; original exceptions propagate and reservations remain intact.
+
+- [x] Retain immutable validated typed entry-plan/request context before manager adapter submission when a plan is supplied, with bounded read-only retrieval/digest and conflict refusal; no automatic plan adoption or fill replay.

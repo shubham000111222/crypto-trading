@@ -1,6 +1,6 @@
 # Repository-wide audit — 2026-11-02
 
-> **Post-audit implementation update:** normal engine local accounting has since gained a shared SQLite transaction, local applied receipt, revisioned cash/totals checkpoint, memory rollback and post-commit protection hold. Latest suite: **2206 passed, 2 skipped**. The inventory below describes audited revision4b52f0c; its observation about the old separate accounting writes is historical. This narrows Phase D's local accounting gap but does not complete venue-ID deduplication, authoritative fees/baselines/history, full risk rebuild or verified recovery. See the latest RESULTS.md and EXECUTION_RECOVERY.md sections.
+> **Post-audit implementation update:** normal engine local accounting has since gained a shared SQLite transaction, local applied receipt, revisioned cash/totals checkpoint, memory rollback and post-commit protection hold. Latest suite: **2218 passed, 2 skipped**. The inventory below describes audited revision4b52f0c; its observation about the old separate accounting writes is historical. This narrows Phase D's local accounting gap but does not complete venue-ID deduplication, authoritative fees/baselines/history, full risk rebuild or verified recovery. See the latest RESULTS.md and EXECUTION_RECOVERY.md sections.
 
 ## Verdict
 
@@ -136,3 +136,5 @@ Post-audit continuation: active reflected quota links now require existing match
 Post-audit continuation: failures persisting observed accepted/recovered orders now hold before surfacing a non-retry persistence error; no blind resend from transient-shaped local failures.
 
 Post-audit continuation: manager submission interruption now holds before diagnostics and preserves original cancellation plus quota reservations across wait/place/lookup/backoff boundaries.
+
+Post-audit continuation: normal manager entries with supplied typed plans retain immutable exact plan/request context before submission, with read-only inspection library; no automatic replay/adoption.
