@@ -126,3 +126,36 @@ def test_retention_and_reader_refuse_oversized_existing_columns_without_loading(
     with store.transaction() as conn:
         assert conn.execute(f'SELECT length({field}) FROM entry_plan_intents').fetchone()[0] == 65537
     store.close()
+
+
+@pytest.mark.parametrize('fault', ['none', 'symbol', 'strategy', 'side', 'qty', 'missing', 'changed'])
+def test_entry_callback_matches_retained_request_before_and_after_plan_consumption(tmp_path, fault):
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from tradebot.core.models import Fill
+    from tradebot.execution.entry_plans import require_entry_fill_request
+
+    store = Store(tmp_path / 'fills.db')
+    digest = retain_entry_plan(store, request(), plan(), mode='paper')
+    fill = Fill(order_id='entry-1', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+                qty=Decimal('.01'), price=Decimal('100'), fee=Decimal('0'), ts=datetime.now(UTC))
+    if fault in ('symbol', 'strategy'):
+        fill = replace(fill, **{fault: 'other'})
+    elif fault == 'side':
+        fill = replace(fill, side=Side.SELL)
+    elif fault == 'qty':
+        fill = replace(fill, qty=Decimal('1'))
+    elif fault in ('missing', 'changed'):
+        with store.transaction() as conn:
+            if fault == 'missing':
+                conn.execute('DELETE FROM entry_plan_intents')
+            else:
+                conn.execute('UPDATE entry_plan_intents SET digest=?', ('0' * 64,))
+    if fault == 'none':
+        require_entry_fill_request(store, fill, digest)
+        require_entry_fill_request(store, replace(fill, qty=Decimal('.02')), digest)
+    else:
+        with pytest.raises(ValueError):
+            require_entry_fill_request(store, fill, digest)
+    store.close()

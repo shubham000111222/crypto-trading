@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 2227 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2238 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -523,3 +523,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Serialize concurrent entry-plan retention with insert-first immutable winner comparison; bound existing payload/digest before loading in retention and read-only lookup. Two-connection same/conflicting writers and oversized-column refusal tested.
 
 - [x] Before first plan consumption, compare live plan and bounded persisted context against the digest retained at submission; missing/changed context holds entries. Accounting rollback restores the consumption binding; later partial fills keep existing behavior.
+
+- [x] Match each process-bound entry callback (including later partial fills) to retained request symbol/strategy/side and positive per-callback quantity no larger than the request before accounting mutation; conflicts retain pending evidence and hold entries. Cumulative fills and venue identity remain open.

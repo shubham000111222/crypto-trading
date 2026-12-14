@@ -1726,3 +1726,40 @@ async def test_fill_plan_consumption_requires_unchanged_submission_binding(engin
         assert engine.store.has_execution_observation_fault()
         if fault != 'missing-memory':
             assert engine.om.plans[cid] is plan
+
+
+@pytest.mark.parametrize('fault', ['symbol', 'strategy', 'side', 'qty'])
+async def test_bound_entry_callback_conflict_preserves_accounting_and_pending_fill(engine, fault):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, OrderRequest, OrderType, Side
+    from tradebot.execution.entry_plans import retain_entry_plan
+    from tradebot.portfolio.ledger import EntryPlan
+
+    request = OrderRequest(symbol='BTC/USDT', strategy='S1', signal_id='bound', client_order_id='bound-fill',
+                           side=Side.BUY, type=OrderType.MARKET, qty=Decimal('.1'))
+    plan = EntryPlan(symbol=request.symbol, strategy=request.strategy, stop=Decimal('90'), target=Decimal('120'))
+    engine.om.plans[request.client_order_id] = plan
+    digest = retain_entry_plan(engine.store, request, plan, mode='paper')
+    engine.om._retained_plan_digests[request.client_order_id] = digest
+    engine.om._entry_request_digests[request.client_order_id] = digest
+    fill = Fill(order_id=request.client_order_id, symbol=request.symbol, strategy=request.strategy,
+                side=Side.BUY, qty=Decimal('.01'), price=Decimal('100'), fee=Decimal('0'), ts=START)
+    if fault in ('symbol', 'strategy'):
+        fill = replace(fill, **{fault: 'other'})
+    elif fault == 'side':
+        fill = replace(fill, side=Side.SELL)
+    else:
+        fill = replace(fill, qty=Decimal('1'))
+    before = engine.ledger.cash
+    pending = engine.store.journal_pending_fill(fill)
+    with pytest.raises(ValueError, match='conflicts'):
+        await engine._apply_pending_fill(fill, pending_id=pending)
+    assert engine.ledger.cash == before
+    assert engine.ledger.positions == {}
+    assert engine.om.plans[request.client_order_id] is plan
+    assert not engine.killswitch.can_open_entries()
+    engine.store.require_pending_fill(pending, fill)
+    assert engine.store.kv_get('fill_processing:' + pending) is None
+    assert engine.store.kv_get('accounting_checkpoint_v1') is None

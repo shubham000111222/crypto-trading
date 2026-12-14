@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from ..core.models import OrderRequest
+from ..core.models import Fill, OrderRequest
 from ..core.store import Store
 from ..portfolio.ledger import EntryPlan
 
@@ -136,3 +136,26 @@ def require_retained_plan(store: Store, client_order_id: str, plan: Any, digest:
             details[field] = str(details[field])
         if details != payload['plan']:
             raise ValueError('live entry-plan differs from retained submission context')
+
+
+def require_entry_fill_request(store: Store, fill: Fill, digest: str) -> None:
+    """Match a callback to its retained request; not cumulative/venue proof."""
+    with store.transaction() as conn:
+        size = conn.execute('SELECT length(CAST(payload AS BLOB)), length(CAST(digest AS BLOB)) '
+                            'FROM entry_plan_intents WHERE client_order_id=?', (fill.order_id,)).fetchone()
+        if size is None or size[0] is None or size[0] > 65536 or size[1] != 64:
+            raise ValueError('entry fill request binding missing or invalid')
+        row = conn.execute('SELECT digest,payload FROM entry_plan_intents WHERE client_order_id=?',
+                           (fill.order_id,)).fetchone()
+        text = row['payload']
+        context = json.loads(text)
+        _validate(context, fill.order_id)
+        if (row['digest'] != digest or hashlib.sha256(text.encode()).hexdigest() != digest
+                or _encode(context) != text):
+            raise ValueError('entry fill request binding changed')
+        request = context['request']
+        if ((fill.symbol, fill.strategy, fill.side.value) !=
+                (request['symbol'], request['strategy'], request['side'])
+                or not isinstance(fill.qty, Decimal) or not fill.qty.is_finite()
+                or fill.qty <= 0 or fill.qty > Decimal(request['qty'])):
+            raise ValueError('entry fill conflicts with retained request')

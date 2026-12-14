@@ -1022,6 +1022,7 @@ class Engine:
 
     def _commit_fill_accounting(self, fill: Fill, *, pending_id: str) -> None:
         """Synchronous local accounting only; caller owns transaction and rollback."""
+        self.om.require_fill_request(fill)
         key = (fill.symbol, fill.strategy)
         pos_before = self.ledger.get(fill.symbol, fill.strategy)
         qty_before = pos_before.qty if pos_before else ZERO
