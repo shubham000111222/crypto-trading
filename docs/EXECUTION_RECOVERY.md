@@ -302,3 +302,9 @@ Before each non-reduce-only adapter placement attempt, the manager now reserves 
 Normal accepted/recovered order persistence/event and reservation reflection share one outer transaction. Reflection requires an accepted event with matching client_order_id and quota_reservation_id; accepted_event_id is unique so one event cannot replace multiple slots. If the transaction fails, its event/reflection roll back and the pending slot still counts. There is no manual/automatic recovery-release API. Historical reservations are retained; retention/independent integrity acceptance remains unfinished.
 
 This closes the prior local manager count/check race, not quotas across direct adapters, arbitrary DB/Python writers or external venue actors. Actual venue weights/limits, complete order coverage, authenticated configuration/approvals and independent recovery remain unverified. No venue history or hold-release authority is inferred from quota rows, and the rest of the project backlog remains open.
+
+### Quota link consistency
+
+Active quota checks validate reflected reservations against actual linked accepted events (existence, accepted kind, exact client/reservation attribution and plausible canonical time). Missing/changed links refuse window counts and new reservations rather than treating reflected slots as free capacity. Unreflected slots with accepted-event links refuse too. Relevant link budget10000 and per-event payload64KiB; earlier-than-reservation event reflection refuses immediately. Manager's existing history-error containment holds entries if this validation fails.
+
+No signature, full venue coverage or protection from coordinated DB/row deletion is established. Old out-of-window histories are not fully audited. This is not a recovery consumer or permission to delete rows/clear faults. Full Phase D, Time Machine, §20/E–I and external acceptance remain unfinished.

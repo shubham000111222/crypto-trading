@@ -93,3 +93,42 @@ def test_uncertain_reservation_expires_by_window_not_restart_or_manual_release()
         'minute': 0, 'day': 1, 'rejects': 0}
     with pytest.raises(ValueError, match='clock'):
         store.execution_window_counts(now=NOW - timedelta(seconds=1), reject_seconds=300)
+
+
+@pytest.mark.parametrize('fault', ['missing', 'kind', 'payload', 'time', 'unreflected-link', 'missing-link'])
+def test_active_quota_link_corruption_refuses_counts_and_new_reservations(fault):
+    store = Store()
+    identifier = reserve(store)
+    with store.transaction():
+        event = store.log_event('order_submitted', {'client_order_id': 'entry',
+                'quota_reservation_id': identifier}, ts=NOW)
+        store.reflect_entry_quota(identifier, 'entry', event)
+    with store.transaction() as conn:
+        if fault == 'missing':
+            conn.execute('DELETE FROM events WHERE id=?', (event,))
+        elif fault == 'kind':
+            conn.execute("UPDATE events SET kind='irrelevant' WHERE id=?", (event,))
+        elif fault == 'payload':
+            conn.execute("UPDATE events SET payload='{}' WHERE id=?", (event,))
+        elif fault == 'time':
+            conn.execute("UPDATE events SET ts='2024-01-01T23:59:59Z' WHERE id=?", (event,))
+        elif fault == 'unreflected-link':
+            conn.execute('UPDATE entry_quota_reservations SET reflected=0')
+        else:
+            conn.execute('UPDATE entry_quota_reservations SET accepted_event_id=NULL')
+    with pytest.raises(ValueError, match='quota'):
+        store.execution_window_counts(now=NOW, reject_seconds=300)
+    with pytest.raises(ValueError, match='quota'):
+        reserve(store, 'new-entry', minute=10)
+
+
+def test_reflection_refuses_event_timestamp_earlier_than_reservation():
+    store = Store()
+    identifier = reserve(store)
+    with store.transaction():
+        event = store.log_event('order_submitted', {'client_order_id': 'entry',
+                'quota_reservation_id': identifier}, ts=NOW - timedelta(seconds=1))
+        with pytest.raises(ValueError, match='predates'):
+            store.reflect_entry_quota(identifier, 'entry', event)
+    with store.transaction() as conn:
+        assert conn.execute('SELECT reflected FROM entry_quota_reservations').fetchone()[0] == 0

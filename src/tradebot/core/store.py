@@ -881,6 +881,37 @@ class Store:
                 recorded = parse_iso(latest_reservation[0])
                 if iso(recorded) != latest_reservation[0] or recorded > utc(now):
                     raise ValueError("entry quota clock invalid or moved backwards")
+            # A reflected reservation is not free capacity: its exact linked
+            # accepted event must remain locally consistent in the active window.
+            relevant = conn.execute(
+                "SELECT COUNT(*) FROM entry_quota_reservations r LEFT JOIN events e ON e.id=r.accepted_event_id "
+                "WHERE r.reserved_at>=? OR e.ts>=?", (earliest, earliest),
+            ).fetchone()[0]
+            if relevant > 10000:
+                raise ValueError("entry quota validation exceeds active history budget")
+            links = conn.execute(
+                "SELECT r.*,e.kind AS event_kind,e.ts AS event_ts,length(CAST(e.payload AS BLOB)) AS payload_size "
+                "FROM entry_quota_reservations r LEFT JOIN events e ON e.id=r.accepted_event_id "
+                "WHERE r.reserved_at>=? OR e.ts>=?", (earliest, earliest),
+            ).fetchall()
+            for link in links:
+                if link["reflected"] == 0:
+                    if link["accepted_event_id"] is not None:
+                        raise ValueError("unreflected quota has an accepted-event link")
+                    continue
+                if (link["reflected"] != 1 or link["accepted_event_id"] is None
+                        or link["event_kind"] not in ("order_submitted", "order_recovered")
+                        or link["payload_size"] is None or link["payload_size"] > 65536):
+                    raise ValueError("reflected quota accepted event missing or invalid")
+                event_time = parse_iso(link["event_ts"])
+                if (iso(event_time) != link["event_ts"] or event_time > utc(now)
+                        or event_time < parse_iso(link["reserved_at"])):
+                    raise ValueError("quota accepted-event time contradicts reservation")
+                event = conn.execute("SELECT payload FROM events WHERE id=?", (link["accepted_event_id"],)).fetchone()
+                payload = json.loads(event[0])
+                if (not isinstance(payload, dict) or payload.get("client_order_id") != link["client_order_id"]
+                        or payload.get("quota_reservation_id") != link["reservation_id"]):
+                    raise ValueError("quota accepted event attribution changed")
             reserved = conn.execute(
                 "SELECT COALESCE(SUM(CASE WHEN reserved_at>=? THEN 1 ELSE 0 END),0),"
                 "COALESCE(SUM(CASE WHEN reserved_at>=? THEN 1 ELSE 0 END),0) "
@@ -915,7 +946,7 @@ class Store:
         """
         if not self._conn.in_transaction:
             raise ValueError("quota reflection requires owning submission transaction")
-        event = self._conn.execute("SELECT kind,payload FROM events WHERE id=?", (accepted_event_id,)).fetchone()
+        event = self._conn.execute("SELECT kind,payload,ts FROM events WHERE id=?", (accepted_event_id,)).fetchone()
         if (type(accepted_event_id) is not int or event is None
                 or event["kind"] not in ("order_submitted", "order_recovered")):
             raise ValueError("entry quota reflection requires accepted event")
@@ -923,6 +954,11 @@ class Store:
         if (not isinstance(payload, dict) or payload.get("client_order_id") != client_order_id
                 or payload.get("quota_reservation_id") != reservation_id):
             raise ValueError("accepted event differs from quota reservation")
+        reservation = self._conn.execute(
+            "SELECT reserved_at FROM entry_quota_reservations WHERE reservation_id=?", (reservation_id,)
+        ).fetchone()
+        if reservation is None or parse_iso(event["ts"]) < parse_iso(reservation[0]):
+            raise ValueError("accepted event predates quota reservation")
         updated = self._conn.execute(
             "UPDATE entry_quota_reservations SET reflected=1,accepted_event_id=? "
             "WHERE reservation_id=? AND client_order_id=? AND reflected=0",
