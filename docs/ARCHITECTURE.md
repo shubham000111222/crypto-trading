@@ -133,7 +133,7 @@ positions are adopted, and reconciliation runs before anything trades.
 ## Why this shape
 
 * **Strategy purity** makes replay and testing trivial: a strategy is data in, signal out.
-* **Risk in one place** means every entry passes the same sixteen checks, in the same
+* **Risk in one place** means every entry passes the same seventeen checks (including the cost budget), in the same
   order, no matter who asked.
 * **The ledger is the only source of PnL.** Adapters report cash; the ledger reports
   positions and realized PnL; reconciliation compares them and any gap is an incident.
