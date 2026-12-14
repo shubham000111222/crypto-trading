@@ -837,6 +837,36 @@ class Store:
             row = self._query("SELECT COUNT(*) AS c FROM events WHERE kind=?", (kind,))[0]
         return int(row["c"])
 
+    def execution_window_counts(self, *, now: datetime, reject_seconds: int) -> dict[str, int]:
+        """Durable local manager event windows, not complete venue order history."""
+        if type(reject_seconds) is not int or reject_seconds <= 0:
+            raise ValueError("invalid rejection window")
+        minute = iso(now - timedelta(seconds=60))
+        day = iso(utc(now).replace(hour=0, minute=0, second=0, microsecond=0))
+        rejection = iso(now - timedelta(seconds=reject_seconds))
+        earliest = min(minute, day, rejection)
+        with self.transaction() as conn:
+            result = {"minute": 0, "day": 0, "rejects": 0}
+            for kind in ("order_submitted", "order_recovered", "order_rejected"):
+                row = conn.execute("SELECT ts FROM events WHERE kind=? ORDER BY ts DESC LIMIT 1", (kind,)).fetchone()
+                if row is None:
+                    continue
+                latest = parse_iso(row["ts"])
+                if iso(latest) != row["ts"] or latest > utc(now):
+                    raise ValueError("execution history clock invalid or moved backwards")
+                counts = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0),"
+                    "COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0),"
+                    "COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0) "
+                    "FROM events WHERE kind=? AND ts>=?", (minute, day, rejection, kind, earliest),
+                ).fetchone()
+                if kind == "order_rejected":
+                    result["rejects"] += int(counts[2])
+                else:
+                    result["minute"] += int(counts[0])
+                    result["day"] += int(counts[1])
+            return result
+
     # --- signals and risk verdicts ---------------------------------------
     def save_signal(self, signal: Signal) -> None:
         self._exec(

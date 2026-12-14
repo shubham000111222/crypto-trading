@@ -1470,3 +1470,56 @@ async def test_bound_manager_admission_must_remain_synchronous_and_explicit(engi
     assert manager._entry_accounting_ready(request) is False
     assert not engine.killswitch.can_open_entries()
     assert engine.store.has_execution_observation_fault()
+
+
+async def test_restarted_manager_reject_storm_refuses_before_adapter(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import OrderRequest, OrderType, Side
+    from tradebot.execution.order_manager import OrderManager
+
+    for _ in range(engine.cfg.risk.rejects_limit):
+        engine.store.log_event('order_rejected', {}, ts=START)
+    manager = OrderManager(engine.cfg, engine.adapter, engine.store, engine.killswitch, engine.clock)
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail('restored rejection storm reached adapter')
+
+    monkeypatch.setattr(engine.adapter, 'place_order', forbidden)
+    request = OrderRequest(symbol='BTC/USDT', side=Side.BUY, qty=Decimal('.1'), type=OrderType.MARKET,
+                            strategy='S1', client_order_id='restored-storm')
+    assert await manager._place(request) is None
+    assert engine.killswitch.level is KillLevel.L1
+    assert engine.killswitch.state['trigger'] == 'reject_storm'
+
+
+async def test_manager_midnight_reset_cannot_erase_trailing_minute_quota(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import OrderRequest, OrderType, Side
+
+    for _ in range(engine.cfg.risk.orders_per_minute):
+        engine.store.log_event('order_submitted', {}, ts=START - timedelta(seconds=1))
+    engine.om.reset_windows()
+    assert engine.om.orders_last_minute == engine.cfg.risk.orders_per_minute
+    assert engine.om.orders_today == 0
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail('restored order quota reached adapter')
+
+    monkeypatch.setattr(engine.adapter, 'place_order', forbidden)
+    request = OrderRequest(symbol='BTC/USDT', side=Side.BUY, qty=Decimal('.1'), type=OrderType.MARKET,
+                            strategy='S1', client_order_id='restored-quota')
+    assert await engine.om._place(request) is None
+    assert engine.store.count_events('order_quota_refused') == 1
+
+
+async def test_unreadable_execution_window_latches_hold_not_zero_counts(engine, monkeypatch):
+    def fail(**kwargs):
+        raise OSError('history unavailable')
+
+    monkeypatch.setattr(engine.store, 'execution_window_counts', fail)
+    with pytest.raises(ValueError, match='history unavailable'):
+        _ = engine.om.orders_last_minute
+    assert not engine.killswitch.can_open_entries()
+    assert engine.store.has_execution_observation_fault()

@@ -151,15 +151,23 @@ class OrderManager:
         return True
 
     # --- counters for the risk engine ------------------------------------
+    def _durable_execution_counts(self) -> dict[str, int]:
+        try:
+            return self.store.execution_window_counts(now=self.clock.now(),
+                        reject_seconds=self.cfg.risk.rejects_window_seconds)
+        except Exception as exc:  # noqa: BLE001 - unreadable history is not zero orders
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault("execution-windows")
+            raise ValueError("execution safety history unavailable; recovery required") from exc
+
     @property
     def orders_last_minute(self) -> int:
-        return self.orders_window.count()
+        return max(self.orders_window.count(), self._durable_execution_counts()["minute"])
 
     @property
     def orders_today(self) -> int:
-        return self.store.count_events("order_submitted", since=self.clock.now().replace(
-            hour=0, minute=0, second=0, microsecond=0
-        ))
+        return self._durable_execution_counts()["day"]
 
     # --- entries ----------------------------------------------------------
     async def submit_entry(
@@ -329,6 +337,18 @@ class OrderManager:
                     level="CRIT", actor="execution", ts=self.clock.now(),
                 )
                 return None
+            if not request.reduce_only:
+                try:
+                    self._check_reject_storm()
+                    counts = self._durable_execution_counts()
+                except ValueError:
+                    return None
+                if (counts["minute"] >= self.cfg.risk.orders_per_minute
+                        or counts["day"] >= self.cfg.risk.orders_per_day):
+                    self.store.log_event("order_quota_refused", {"client_order_id": request.client_order_id,
+                                         "minute": counts["minute"], "day": counts["day"]},
+                                         actor="execution", ts=self.clock.now())
+                    return None
             if not request.reduce_only and not self.killswitch.can_open_entries():
                 self.store.log_event(
                     "autonomy_refused",
@@ -457,11 +477,12 @@ class OrderManager:
 
     def _check_reject_storm(self) -> None:
         limit = self.cfg.risk.rejects_limit
-        if self.rejects_window.count() >= limit:
+        rejects = max(self.rejects_window.count(), self._durable_execution_counts()["rejects"])
+        if rejects >= limit:
             self.killswitch.trigger(
                 KillLevel.L1,
                 trigger="reject_storm",
-                reason=f"{self.rejects_window.count()} rejects in {self.cfg.risk.rejects_window_seconds}s",
+                reason=f"{rejects} rejects in {self.cfg.risk.rejects_window_seconds}s",
             )
 
     def _recovered_order_matches(self, request: OrderRequest, order: Order) -> bool:
