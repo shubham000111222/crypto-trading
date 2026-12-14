@@ -2,6 +2,8 @@
 
 Status: alpha / work in progress (not live-ready)
 
+[![CI](https://github.com/shubham000111222/delhi-aqi/actions/workflows/ci.yml/badge.svg)](https://github.com/shubham000111222/delhi-aqi/actions/workflows/ci.yml)
+
 A paper-first crypto trading and research system: real-time multi-coin market data,
 rule-based strategies, a 17-check risk engine with a four-level kill switch, a
 paper exchange that is deliberately pessimistic, a Decimal accounting ledger, daily
