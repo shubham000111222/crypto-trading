@@ -150,3 +150,55 @@ def test_no_receipt_does_not_certify_callback_unapplied(tmp_path):
     assert row['local_stage'] == 'unaccounted_or_legacy_ambiguous'
     assert row['safe_to_replay'] is row['safe_to_clear_hold'] is False
     store.close()
+
+
+@pytest.mark.parametrize('fault', ['missing-binding', 'missing-fill', 'changed-payload', 'changed-column',
+                                  'changed-callback', 'changed-row-id', 'oversized-binding'])
+def test_accounted_receipt_requires_exact_bound_fill_for_inspection_and_completion(tmp_path, fault):
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    callback = fill()
+    identifier = store.journal_pending_fill(callback)
+    store.claim_pending_fill(identifier, callback)
+    store.add_fill(callback, pending_id=identifier, require_claim=True, retain_pending=True)
+    assert inspect_pending_fills(path)['pending'][0]['bound_local_fill_id'] > 0
+    with store.transaction() as conn:
+        if fault == 'missing-binding':
+            conn.execute('DELETE FROM accounted_fill_bindings')
+        elif fault == 'missing-fill':
+            conn.execute('DELETE FROM fills')
+        elif fault == 'changed-payload':
+            conn.execute("UPDATE fills SET payload='{}'")
+        elif fault == 'changed-column':
+            conn.execute("UPDATE fills SET qty='999'")
+        elif fault == 'changed-callback':
+            conn.execute("UPDATE accounted_fill_bindings SET callback_payload='{}'")
+        elif fault == 'changed-row-id':
+            conn.execute('UPDATE accounted_fill_bindings SET fill_id=fill_id+100')
+        else:
+            conn.execute('UPDATE accounted_fill_bindings SET record=?', ('x' * 70000,))
+    with pytest.raises(FillInspectionError):
+        inspect_pending_fills(path)
+    with pytest.raises(ValueError):
+        store.finish_accounted_fill(identifier, callback)
+    assert store.has_pending_fill()
+    assert store.kv_get('fill_processing:' + identifier) is not None
+    assert store.kv_get('fill_accounted:' + identifier) is not None
+    store.close()
+
+
+def test_failed_outer_transaction_never_keeps_fill_binding_or_receipt(tmp_path):
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    callback = fill()
+    identifier = store.journal_pending_fill(callback)
+    store.claim_pending_fill(identifier, callback)
+    with pytest.raises(RuntimeError), store.transaction():
+        store.add_fill(callback, pending_id=identifier, require_claim=True, retain_pending=True)
+        raise RuntimeError('later accounting step failed')
+    with store.transaction() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM accounted_fill_bindings').fetchone()[0] == 0
+    assert store.fills() == []
+    assert store.kv_get('fill_accounted:' + identifier) is None
+    assert inspect_pending_fills(path)['pending'][0]['bound_local_fill_id'] is None
+    store.close()

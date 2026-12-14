@@ -236,3 +236,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Persist stop-loss symbol cooldowns with the normal closing-fill transaction and restore on startup; extend-only writes, bounded strict state validation and backward-clock refusal. Full risk-state/legacy reconstruction remains open.
 
 - [x] Read-only pending-fill inspection cross-checks accounted receipts/claims, reports local accounting-recorded vs unaccounted-or-legacy stages, and refuses inconsistent/oversized receipts without replay/release authority.
+
+- [x] Bind newly accounted callbacks to exact local fill-row IDs and record snapshots in the accounting transaction; normal completion/read-only inspection refuse missing/changed bindings or fill rows. Not venue-ID authority.

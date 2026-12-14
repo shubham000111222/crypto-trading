@@ -147,6 +147,14 @@ CREATE TABLE IF NOT EXISTS fills (
 CREATE INDEX IF NOT EXISTS idx_fills_ts ON fills(ts);
 CREATE INDEX IF NOT EXISTS idx_fills_symbol ON fills(symbol, ts);
 
+-- Local callback-to-fill binding, not a venue economic identity.
+CREATE TABLE IF NOT EXISTS accounted_fill_bindings (
+    callback_id TEXT PRIMARY KEY,
+    fill_id INTEGER NOT NULL UNIQUE,
+    callback_payload TEXT NOT NULL,
+    record TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     symbol TEXT NOT NULL,
@@ -1105,7 +1113,7 @@ class Store:
                                          ("fill_processing:" + pending_id,)).fetchone()
                     if claim is None or claim["value"] != row["value"]:
                         raise ValueError("fill processing claim missing or changed")
-            conn.execute(
+            inserted = conn.execute(
                 """INSERT INTO fills(ts,order_id,symbol,side,price,qty,fee,liquidity,payload)
                    VALUES(?,?,?,?,?,?,?,?,?)""",
                 (
@@ -1127,11 +1135,43 @@ class Store:
             if pending_id is not None and retain_pending:
                 if not require_claim:
                     raise ValueError("retained pending fill requires processing claim")
+                persisted = conn.execute("SELECT * FROM fills WHERE id=?", (inserted.lastrowid,)).fetchone()
+                snapshot = dict(persisted)
+                snapshot.pop("id")
+                conn.execute("INSERT INTO accounted_fill_bindings VALUES (?,?,?,?)",
+                             (pending_id, inserted.lastrowid, json.dumps(self._pending_fill_payload(fill)),
+                              json.dumps(snapshot, sort_keys=True)))
                 self.kv_set("fill_accounted:" + pending_id, self._pending_fill_payload(fill))
             if pending_id is not None and not retain_pending:
                 conn.execute("DELETE FROM kv WHERE key=?", (f"fill_pending:{pending_id}",))
                 if require_claim:
                     conn.execute("DELETE FROM kv WHERE key=?", ("fill_processing:" + pending_id,))
+
+    @staticmethod
+    def validate_accounted_fill_binding(
+        conn: sqlite3.Connection, identifier: str, callback: dict[str, Any]
+    ) -> int:
+        """Check local immutable snapshots against their exact fill row, read-only.
+
+        Does not authenticate storage, prove venue economics, or authorize recovery.
+        """
+        lengths = conn.execute("SELECT length(CAST(callback_payload AS BLOB)),length(CAST(record AS BLOB)) "
+                               "FROM accounted_fill_bindings WHERE callback_id=?", (identifier,)).fetchone()
+        if lengths is None or any(size is None or size > 65536 for size in lengths):
+            raise ValueError("accounted fill binding missing or oversized")
+        binding = conn.execute("SELECT * FROM accounted_fill_bindings WHERE callback_id=?", (identifier,)).fetchone()
+        if (type(binding["fill_id"]) is not int or binding["fill_id"] <= 0
+                or json.loads(binding["callback_payload"]) != callback):
+            raise ValueError("accounted fill callback binding changed")
+        size = conn.execute("SELECT length(CAST(payload AS BLOB)) FROM fills WHERE id=?",
+                            (binding["fill_id"],)).fetchone()
+        if size is None or size[0] > 65536:
+            raise ValueError("bound accounted fill missing or oversized")
+        current = dict(conn.execute("SELECT * FROM fills WHERE id=?", (binding["fill_id"],)).fetchone())
+        current.pop("id")
+        if current != json.loads(binding["record"]):
+            raise ValueError("bound accounted fill record changed")
+        return int(binding["fill_id"])
 
     def finish_accounted_fill(self, identifier: str, fill: Fill) -> None:
         """Normal completion only, after committed accounting and protection work.
@@ -1144,6 +1184,7 @@ class Store:
                 row = conn.execute("SELECT value FROM kv WHERE key=?", (prefix + identifier,)).fetchone()
                 if row is None or json.loads(row["value"]) != expected:
                     raise ValueError("accounted fill completion evidence missing or changed")
+            self.validate_accounted_fill_binding(conn, identifier, expected)
             for prefix in ("fill_pending:", "fill_processing:"):
                 conn.execute("DELETE FROM kv WHERE key=?", (prefix + identifier,))
 

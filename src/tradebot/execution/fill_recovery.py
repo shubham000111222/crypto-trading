@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.clock import iso, utcnow
+from ..core.store import Store
 
 _MAX_ROWS = 10000
 _MAX_BYTES = 65536
@@ -55,6 +56,15 @@ def inspect_pending_fills(path: Path) -> dict[str, Any]:
             ).fetchone()[0]
             if orphans:
                 raise FillInspectionError("orphan processing claims require independent recovery investigation")
+            if any(row["accounted_value"] is not None for row in records):
+                binding_budget = conn.execute(
+                    "SELECT COALESCE(SUM(length(CAST(b.callback_payload AS BLOB)) + "
+                    "length(CAST(b.record AS BLOB)) + length(CAST(f.payload AS BLOB))),0) "
+                    "FROM kv p JOIN accounted_fill_bindings b ON b.callback_id=substr(p.key,14) "
+                    "LEFT JOIN fills f ON f.id=b.fill_id WHERE p.key GLOB 'fill_pending:*'"
+                ).fetchone()[0]
+                if binding_budget > _MAX_TOTAL_BYTES:
+                    raise FillInspectionError("accounted binding snapshot exceeds size limit")
             pending: list[dict[str, Any]] = []
             for row in records:
                 key, raw, updated_at = row["key"], row["value"], row["updated_at"]
@@ -76,14 +86,17 @@ def inspect_pending_fills(path: Path) -> dict[str, Any]:
                 if claim is not None and claim != raw:
                     raise FillInspectionError("processing claim differs from pending callback")
                 receipt = row["accounted_value"]
+                bound_fill_id = None
                 if receipt is not None:
                     if claim is None:
                         raise FillInspectionError("accounted callback lacks processing claim")
                     if receipt != raw:
                         raise FillInspectionError("accounting receipt differs from pending callback")
+                    bound_fill_id = Store.validate_accounted_fill_binding(conn, identifier, payload)
                 pending.append({"callback_id": identifier, "journal_updated_at": updated_at, "fill": payload,
                                 "processing_claimed": claim is not None,
                                 "accounting_receipt_present": receipt is not None,
+                                "bound_local_fill_id": bound_fill_id,
                                 "local_stage": ("accounting_recorded_protection_unconfirmed" if receipt is not None
                                                 else "unaccounted_or_legacy_ambiguous"),
                                 "safe_to_replay": False, "safe_to_clear_hold": False})
