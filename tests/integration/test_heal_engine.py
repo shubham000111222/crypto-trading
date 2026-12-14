@@ -138,6 +138,7 @@ async def test_the_stuck_exit_row_sees_a_position_that_outlived_its_exit(engine)
         initial_stop=D("95"),
         opened_at=START,
     )
+    engine.store.save_position(position)  # real exit paths require a persisted lifecycle
     engine.ledger.positions[(symbol, "S1_ema_trend")] = position
     base = symbol.split("/")[0]
     engine.adapter.holdings[base] = position.qty  # the venue thinks we hold it, as it would

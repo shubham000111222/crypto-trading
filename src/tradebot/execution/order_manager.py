@@ -11,6 +11,9 @@ Rules enforced here (section 6):
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -40,7 +43,9 @@ from .adapters.base import (
     TransientExchangeError,
 )
 from .adapters.paper import PaperAdapter
+from .entry_plans import require_entry_fill_request, require_retained_plan, retain_entry_plan
 from .rate_limit import SlidingWindowCounter, TokenBucket
+from .request_intents import require_request_fill, retain_request
 
 log = get_logger(__name__)
 
@@ -81,6 +86,10 @@ class OrderStats:
         }
 
 
+class SubmissionPersistenceError(RuntimeError):
+    """Venue acceptance observed but local persistence failed; never a resend signal."""
+
+
 class OrderManager:
     def __init__(
         self,
@@ -111,21 +120,63 @@ class OrderManager:
         self.orders_window = SlidingWindowCounter(60, now_fn=now_fn)
         self.bucket = TokenBucket(rate=10, period=1.0, now_fn=now_fn)
         self._retry_rng_backoff = self.exec_cfg.retry_backoff_seconds
-        self._exit_seq = 0
         self.plans: dict[str, Any] = {}
+        self._retained_plan_digests: dict[str, str] = {}
+        self._entry_request_digests: dict[str, str] = {}
+        self._request_digests: dict[str, str] = {}
+        self._entry_admission: Callable[[OrderRequest], bool] | None = None
+        self._bound_entry_admission: Callable[[OrderRequest], bool] | None = None
         if hasattr(adapter, "on_fill"):
             adapter.on_fill = self._handle_adapter_fill
 
+    def bind_entry_admission(self, check: Callable[[OrderRequest], bool]) -> None:
+        """One-time engine binding; direct standalone managers have no such proof."""
+        if self._bound_entry_admission is not None or not callable(check):
+            raise ValueError("entry admission must be callable and bound only once")
+        self._entry_admission = self._bound_entry_admission = check
+
+    def _entry_accounting_ready(self, request: OrderRequest) -> bool:
+        if self._bound_entry_admission is None:
+            return True  # Standalone legacy manager, not independent accounting authority.
+        try:
+            if self._entry_admission is not self._bound_entry_admission:
+                raise ValueError("entry admission binding changed")
+            result = self._bound_entry_admission(request)
+            if inspect.iscoroutine(result):
+                result.close()
+            if result is not True:
+                raise ValueError("entry accounting admission did not synchronously approve")
+        except BaseException as exc:
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+            with suppress(BaseException):
+                self.store.log_event("accounting_submission_refused", {
+                    "client_order_id": request.client_order_id, "error_type": type(exc).__name__,
+                    "recovery_required": True}, level="CRIT", actor="execution", ts=self.clock.now())
+            if not isinstance(exc, Exception):
+                raise
+            return False
+        return True
+
     # --- counters for the risk engine ------------------------------------
+    def _durable_execution_counts(self) -> dict[str, int]:
+        try:
+            return self.store.execution_window_counts(now=self.clock.now(),
+                        reject_seconds=self.cfg.risk.rejects_window_seconds)
+        except Exception as exc:  # noqa: BLE001 - unreadable history is not zero orders
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault("execution-windows")
+            raise ValueError("execution safety history unavailable; recovery required") from exc
+
     @property
     def orders_last_minute(self) -> int:
-        return self.orders_window.count()
+        return max(self.orders_window.count(), self._durable_execution_counts()["minute"])
 
     @property
     def orders_today(self) -> int:
-        return self.store.count_events("order_submitted", since=self.clock.now().replace(
-            hour=0, minute=0, second=0, microsecond=0
-        ))
+        return self._durable_execution_counts()["day"]
 
     # --- entries ----------------------------------------------------------
     async def submit_entry(
@@ -181,12 +232,15 @@ class OrderManager:
         order_type: OrderType = OrderType.MARKET,
         price: Decimal | None = None,
         signal_id: str = "",
+        position_id: int | None = None,
     ) -> Order | None:
         """Exits use market orders by default: getting out beats getting a good price."""
+        if position_id is not None and (type(position_id) is not int or position_id <= 0):
+            raise ValueError("invalid exit position identity")
         rules = self.adapter.get_market_rules(symbol)
-        self._exit_seq += 1
+        intent = self.store.next_exit_intent()
         request = OrderRequest(
-            tag=f"exit:{reason[:24]}:{self._exit_seq}",
+            tag=f"exit:{reason[:24]}:{intent}",
             symbol=symbol,
             side=Side.SELL,
             qty=round_qty(qty, rules.lot_step),
@@ -197,10 +251,56 @@ class OrderManager:
             reduce_only=True,
             reason=reason[:200],
         )
+        if position_id is not None:
+            # Persist before _place: paper fills may callback during placement.
+            self.store.bind_exit_position(request.client_order_id, position_id, symbol, strategy)
         return await self._place(request)
+
+    def _persist_accepted_order(self, order: Order, request: OrderRequest, *,
+                                reservation_id: str | None, attempt: int, recovered: bool = False) -> None:
+        """Store local acceptance atomically; local failure must never cause retry I/O."""
+        try:
+            with self.store.transaction():
+                self.store.upsert_order(order)
+                payload = ({"client_order_id": request.client_order_id} if recovered else order.to_dict())
+                event = self.store.log_event(
+                    "order_recovered" if recovered else "order_submitted",
+                    payload | {"attempt": attempt, "quota_reservation_id": reservation_id},
+                    actor="execution", ts=self.clock.now())
+                if reservation_id is not None:
+                    self.store.reflect_entry_quota(reservation_id, request.client_order_id, event)
+        except BaseException as exc:
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+            with suppress(BaseException):
+                self.store.log_event("accepted_order_persistence_failed", {
+                    "client_order_id": request.client_order_id, "error_type": type(exc).__name__,
+                    "recovered": recovered, "recovery_required": True}, level="CRIT", actor="execution",
+                    ts=self.clock.now())
+            if not isinstance(exc, Exception):
+                raise
+            # A TransientExchangeError thrown by local instrumentation/storage
+            # must not enter the adapter retry branch after venue acceptance.
+            raise SubmissionPersistenceError("accepted order persistence failed; reconciliation required") from exc
 
     # --- core placement with retries -------------------------------------
     async def _place(self, request: OrderRequest) -> Order | None:
+        try:
+            return await self._place_checked(request)
+        except BaseException as exc:
+            # A manager interruption cannot establish whether an adapter call,
+            # its callbacks or outcome lookup already produced side effects.
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+            with suppress(BaseException):
+                self.store.log_event("submission_interrupted", {
+                    "client_order_id": request.client_order_id, "error_type": type(exc).__name__,
+                    "recovery_required": True}, level="CRIT", actor="execution", ts=self.clock.now())
+            raise
+
+    async def _place_checked(self, request: OrderRequest) -> Order | None:
         if type(request.reduce_only) is not bool:
             self.store.log_event(
                 "autonomy_refused", {"action": "invalid_reduce_only", "reason": "reduce_only must be boolean",
@@ -289,6 +389,18 @@ class OrderManager:
                     level="CRIT", actor="execution", ts=self.clock.now(),
                 )
                 return None
+            if not request.reduce_only:
+                try:
+                    self._check_reject_storm()
+                    counts = self._durable_execution_counts()
+                except ValueError:
+                    return None
+                if (counts["minute"] >= self.cfg.risk.orders_per_minute
+                        or counts["day"] >= self.cfg.risk.orders_per_day):
+                    self.store.log_event("order_quota_refused", {"client_order_id": request.client_order_id,
+                                         "minute": counts["minute"], "day": counts["day"]},
+                                         actor="execution", ts=self.clock.now())
+                    return None
             if not request.reduce_only and not self.killswitch.can_open_entries():
                 self.store.log_event(
                     "autonomy_refused",
@@ -305,6 +417,26 @@ class OrderManager:
                     ts=self.clock.now(),
                 )
                 return None
+            if not request.reduce_only and not self._entry_accounting_ready(request):
+                return None
+            if not request.reduce_only and request.client_order_id in self.plans:
+                self._retained_plan_digests[request.client_order_id] = retain_entry_plan(
+                    self.store, request, self.plans[request.client_order_id], mode=self._initial_mode.value)
+                self._entry_request_digests[request.client_order_id] = self._retained_plan_digests[request.client_order_id]
+            self.bind_request_context(request, mode=self._initial_mode)
+            reservation_id = None
+            if not request.reduce_only:
+                try:
+                    reservation_id = self.store.reserve_entry_quota(
+                        request.client_order_id, now=self.clock.now(), minute_limit=self.cfg.risk.orders_per_minute,
+                        day_limit=self.cfg.risk.orders_per_day, reject_seconds=self.cfg.risk.rejects_window_seconds)
+                except Exception:  # noqa: BLE001 - no untracked quota permission
+                    self._initial_killswitch.latch_local_entry_hold()
+                    with suppress(BaseException):
+                        self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+                    return None
+                if reservation_id is None:
+                    return None
             attempt += 1
             try:
                 order = await self.adapter.place_order(request)
@@ -322,15 +454,9 @@ class OrderManager:
                         actor="execution",
                     )
                     return None
+                self._persist_accepted_order(order, request, reservation_id=reservation_id, attempt=attempt)
                 self.stats.submitted += 1
                 self.orders_window.add()
-                self.store.upsert_order(order)
-                self.store.log_event(
-                    "order_submitted",
-                    order.to_dict() | {"attempt": attempt},
-                    actor="execution",
-                    ts=self.clock.now(),
-                )
                 return order
             except TransientExchangeError as exc:
                 self.stats.errors += 1
@@ -364,13 +490,8 @@ class OrderManager:
                     existing = None
                     lookup_ok = False  # a conflicting result is not authoritative absence
                 if existing is not None:
-                    self.store.upsert_order(existing)
-                    self.store.log_event(
-                        "order_recovered",
-                        {"client_order_id": request.client_order_id, "attempt": attempt},
-                        actor="execution",
-                        ts=self.clock.now(),
-                    )
+                    self._persist_accepted_order(existing, request, reservation_id=reservation_id,
+                                                 attempt=attempt, recovered=True)
                     return existing
                 # Only the in-process simulator can currently prove an order was not
                 # accepted. No production adapter has demonstrated authoritative absence.
@@ -415,11 +536,12 @@ class OrderManager:
 
     def _check_reject_storm(self) -> None:
         limit = self.cfg.risk.rejects_limit
-        if self.rejects_window.count() >= limit:
+        rejects = max(self.rejects_window.count(), self._durable_execution_counts()["rejects"])
+        if rejects >= limit:
             self.killswitch.trigger(
                 KillLevel.L1,
                 trigger="reject_storm",
-                reason=f"{self.rejects_window.count()} rejects in {self.cfg.risk.rejects_window_seconds}s",
+                reason=f"{rejects} rejects in {self.cfg.risk.rejects_window_seconds}s",
             )
 
     def _recovered_order_matches(self, request: OrderRequest, order: Order) -> bool:
@@ -464,8 +586,9 @@ class OrderManager:
         if self.on_fill_callback is not None:
             self.on_fill_callback(fill)
 
-    def record_fill(self, fill: Fill, *, pending_id: str | None = None) -> None:
-        self.store.add_fill(fill, pending_id=pending_id)
+    def record_fill(self, fill: Fill, *, pending_id: str | None = None, retain_pending: bool = False) -> None:
+        self.store.add_fill(fill, pending_id=pending_id, require_claim=pending_id is not None,
+                            retain_pending=retain_pending)
         self.stats.fills += 1
         self.stats.total_slippage_bps += fill.slippage_bps
         order = self.adapter_orders().get(fill.order_id)
@@ -482,8 +605,42 @@ class OrderManager:
     def _record_filled_entry(self, order: Order, plan: Any) -> None:
         self.pending.pop(order.client_order_id, None)
 
+    def bind_request_context(self, request: OrderRequest, *, mode: Mode) -> None:
+        """Retain a request before manager or engine protective placement I/O."""
+        try:
+            self._request_digests[request.client_order_id] = retain_request(self.store, request, mode=mode.value)
+        except BaseException:
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+            raise
+
+    def require_fill_request(self, fill: Fill) -> None:
+        if fill.order_id not in self._request_digests and fill.order_id not in self._entry_request_digests:
+            return  # Legacy/manual paths have no submission binding here.
+        try:
+            if fill.order_id in self._request_digests:
+                require_request_fill(self.store, fill, self._request_digests[fill.order_id])
+            if fill.order_id in self._entry_request_digests:
+                require_entry_fill_request(self.store, fill, self._entry_request_digests[fill.order_id])
+        except BaseException:
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(fill.order_id)
+            raise
+
     def plan_for(self, order_id: str) -> Any:
         """Entry plan for a fill, removed so a later fill cannot reuse it."""
+        if order_id in self._retained_plan_digests:
+            try:
+                require_retained_plan(self.store, order_id, self.plans.get(order_id),
+                                      self._retained_plan_digests[order_id])
+            except BaseException:
+                self._initial_killswitch.latch_local_entry_hold()
+                with suppress(BaseException):
+                    self._initial_killswitch.latch_execution_observation_fault(order_id)
+                raise
+            self._retained_plan_digests.pop(order_id)
         return self.plans.pop(order_id, None)
 
     def has_pending_entry(self, symbol: str, strategy: str) -> bool:

@@ -97,6 +97,41 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, updated_at);
 
+-- Private recovery evidence is intentionally separate from applied accounting fills.
+CREATE TABLE IF NOT EXISTS recovery_scan_receipts (
+    digest TEXT PRIMARY KEY,
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_uid TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recovery_account_bindings (
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_scope TEXT NOT NULL,
+    account_uid TEXT NOT NULL,
+    PRIMARY KEY (venue, mode, account_scope)
+);
+CREATE TABLE IF NOT EXISTS recovery_order_evidence (
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_scope TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (venue, mode, account_scope, symbol, order_id)
+);
+CREATE TABLE IF NOT EXISTS recovery_trade_evidence (
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_scope TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    trade_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (venue, mode, account_scope, symbol, trade_id)
+);
+
 CREATE TABLE IF NOT EXISTS fills (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
@@ -110,7 +145,37 @@ CREATE TABLE IF NOT EXISTS fills (
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_fills_ts ON fills(ts);
+CREATE INDEX IF NOT EXISTS idx_fills_order ON fills(order_id);
 CREATE INDEX IF NOT EXISTS idx_fills_symbol ON fills(symbol, ts);
+
+-- Local callback-to-fill binding, not a venue economic identity.
+CREATE TABLE IF NOT EXISTS entry_quota_reservations (
+    reservation_id TEXT PRIMARY KEY,
+    client_order_id TEXT NOT NULL,
+    reserved_at TEXT NOT NULL,
+    reflected INTEGER NOT NULL DEFAULT 0 CHECK (reflected IN (0,1)),
+    accepted_event_id INTEGER UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_entry_quota_time ON entry_quota_reservations(reserved_at);
+
+CREATE TABLE IF NOT EXISTS accounted_fill_bindings (
+    callback_id TEXT PRIMARY KEY,
+    fill_id INTEGER NOT NULL UNIQUE,
+    callback_payload TEXT NOT NULL,
+    record TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS order_request_intents (
+    client_order_id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS entry_plan_intents (
+    client_order_id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,6 +205,18 @@ CREATE TABLE IF NOT EXISTS equity (
     fees TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_equity_ts ON equity(ts);
+
+-- Shadow economic journal: never a live-ledger or hold-release authority.
+CREATE TABLE IF NOT EXISTS economic_journal (
+    venue TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    account_uid TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    trade_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    movements TEXT NOT NULL,
+    PRIMARY KEY (venue, mode, account_uid, symbol, trade_id)
+);
 
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
@@ -280,14 +357,41 @@ class Store:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
+            if self._conn.in_transaction:
+                # The RLock excludes other threads. Nested accounting helpers
+                # participate in their caller's commit, not a separate commit.
+                name = "nested_" + uuid.uuid4().hex
+                self._conn.execute(f"SAVEPOINT {name}")
+                try:
+                    yield self._conn
+                    self._conn.execute(f"RELEASE SAVEPOINT {name}")
+                except BaseException:
+                    try:
+                        self._conn.execute(f"ROLLBACK TO SAVEPOINT {name}")
+                        self._conn.execute(f"RELEASE SAVEPOINT {name}")
+                    except BaseException:
+                        with suppress(sqlite3.Error):
+                            self._conn.close()
+                    raise
+                return
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self._conn
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
                 self._conn.execute("COMMIT")
+            except BaseException:
+                # Interrupt/cancellation and deferred-constraint commit failures
+                # must not leave a transaction open for later unrelated writes.
+                # If COMMIT already took effect, its outcome remains ambiguous to
+                # the caller; never manufacture an automatic retry here.
+                try:
+                    if self._conn.in_transaction:
+                        self._conn.execute("ROLLBACK")
+                except BaseException:
+                    # Preserve the original failure, but retire a connection whose
+                    # transaction state cannot be safely restored.
+                    with suppress(sqlite3.Error):
+                        self._conn.close()
+                raise
 
     def _exec(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -755,6 +859,127 @@ class Store:
             row = self._query("SELECT COUNT(*) AS c FROM events WHERE kind=?", (kind,))[0]
         return int(row["c"])
 
+    def execution_window_counts(self, *, now: datetime, reject_seconds: int) -> dict[str, int]:
+        """Durable local manager event windows, not complete venue order history."""
+        if type(reject_seconds) is not int or reject_seconds <= 0:
+            raise ValueError("invalid rejection window")
+        minute = iso(now - timedelta(seconds=60))
+        day = iso(utc(now).replace(hour=0, minute=0, second=0, microsecond=0))
+        rejection = iso(now - timedelta(seconds=reject_seconds))
+        earliest = min(minute, day, rejection)
+        with self.transaction() as conn:
+            result = {"minute": 0, "day": 0, "rejects": 0}
+            for kind in ("order_submitted", "order_recovered", "order_rejected"):
+                row = conn.execute("SELECT ts FROM events WHERE kind=? ORDER BY ts DESC LIMIT 1", (kind,)).fetchone()
+                if row is None:
+                    continue
+                latest = parse_iso(row["ts"])
+                if iso(latest) != row["ts"] or latest > utc(now):
+                    raise ValueError("execution history clock invalid or moved backwards")
+                counts = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0),"
+                    "COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0),"
+                    "COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0) "
+                    "FROM events WHERE kind=? AND ts>=?", (minute, day, rejection, kind, earliest),
+                ).fetchone()
+                if kind == "order_rejected":
+                    result["rejects"] += int(counts[2])
+                else:
+                    result["minute"] += int(counts[0])
+                    result["day"] += int(counts[1])
+            latest_reservation = conn.execute(
+                "SELECT reserved_at FROM entry_quota_reservations ORDER BY reserved_at DESC LIMIT 1"
+            ).fetchone()
+            if latest_reservation is not None:
+                recorded = parse_iso(latest_reservation[0])
+                if iso(recorded) != latest_reservation[0] or recorded > utc(now):
+                    raise ValueError("entry quota clock invalid or moved backwards")
+            # A reflected reservation is not free capacity: its exact linked
+            # accepted event must remain locally consistent in the active window.
+            relevant = conn.execute(
+                "SELECT COUNT(*) FROM entry_quota_reservations r LEFT JOIN events e ON e.id=r.accepted_event_id "
+                "WHERE r.reserved_at>=? OR e.ts>=?", (earliest, earliest),
+            ).fetchone()[0]
+            if relevant > 10000:
+                raise ValueError("entry quota validation exceeds active history budget")
+            links = conn.execute(
+                "SELECT r.*,e.kind AS event_kind,e.ts AS event_ts,length(CAST(e.payload AS BLOB)) AS payload_size "
+                "FROM entry_quota_reservations r LEFT JOIN events e ON e.id=r.accepted_event_id "
+                "WHERE r.reserved_at>=? OR e.ts>=?", (earliest, earliest),
+            ).fetchall()
+            for link in links:
+                if link["reflected"] == 0:
+                    if link["accepted_event_id"] is not None:
+                        raise ValueError("unreflected quota has an accepted-event link")
+                    continue
+                if (link["reflected"] != 1 or link["accepted_event_id"] is None
+                        or link["event_kind"] not in ("order_submitted", "order_recovered")
+                        or link["payload_size"] is None or link["payload_size"] > 65536):
+                    raise ValueError("reflected quota accepted event missing or invalid")
+                event_time = parse_iso(link["event_ts"])
+                if (iso(event_time) != link["event_ts"] or event_time > utc(now)
+                        or event_time < parse_iso(link["reserved_at"])):
+                    raise ValueError("quota accepted-event time contradicts reservation")
+                event = conn.execute("SELECT payload FROM events WHERE id=?", (link["accepted_event_id"],)).fetchone()
+                payload = json.loads(event[0])
+                if (not isinstance(payload, dict) or payload.get("client_order_id") != link["client_order_id"]
+                        or payload.get("quota_reservation_id") != link["reservation_id"]):
+                    raise ValueError("quota accepted event attribution changed")
+            reserved = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN reserved_at>=? THEN 1 ELSE 0 END),0),"
+                "COALESCE(SUM(CASE WHEN reserved_at>=? THEN 1 ELSE 0 END),0) "
+                "FROM entry_quota_reservations WHERE reflected=0 AND reserved_at>=?",
+                (minute, day, min(minute, day)),
+            ).fetchone()
+            result["minute"] += int(reserved[0])
+            result["day"] += int(reserved[1])
+            return result
+
+    def reserve_entry_quota(self, client_order_id: str, *, now: datetime,
+                            minute_limit: int, day_limit: int, reject_seconds: int) -> str | None:
+        """Serialize local entry capacity before I/O; uncertain attempts retain capacity."""
+        if (not isinstance(client_order_id, str) or not 1 <= len(client_order_id) <= 200
+                or type(minute_limit) is not int or minute_limit <= 0
+                or type(day_limit) is not int or day_limit <= 0):
+            raise ValueError("invalid entry quota reservation")
+        with self.transaction() as conn:
+            counts = self.execution_window_counts(now=now, reject_seconds=reject_seconds)
+            if counts["minute"] >= minute_limit or counts["day"] >= day_limit:
+                return None
+            identifier = uuid.uuid4().hex
+            conn.execute("INSERT INTO entry_quota_reservations(reservation_id,client_order_id,reserved_at,reflected) VALUES (?,?,?,0)",
+                         (identifier, client_order_id, iso(now)))
+            return identifier
+
+    def reflect_entry_quota(self, reservation_id: str, client_order_id: str, accepted_event_id: int) -> None:
+        """Replace a reservation by an accepted-order event in the caller transaction.
+
+        This private accounting helper is not release/recovery authority. The caller
+        must write the accepted event in the SAME outer transaction.
+        """
+        if not self._conn.in_transaction:
+            raise ValueError("quota reflection requires owning submission transaction")
+        event = self._conn.execute("SELECT kind,payload,ts FROM events WHERE id=?", (accepted_event_id,)).fetchone()
+        if (type(accepted_event_id) is not int or event is None
+                or event["kind"] not in ("order_submitted", "order_recovered")):
+            raise ValueError("entry quota reflection requires accepted event")
+        payload = json.loads(event["payload"])
+        if (not isinstance(payload, dict) or payload.get("client_order_id") != client_order_id
+                or payload.get("quota_reservation_id") != reservation_id):
+            raise ValueError("accepted event differs from quota reservation")
+        reservation = self._conn.execute(
+            "SELECT reserved_at FROM entry_quota_reservations WHERE reservation_id=?", (reservation_id,)
+        ).fetchone()
+        if reservation is None or parse_iso(event["ts"]) < parse_iso(reservation[0]):
+            raise ValueError("accepted event predates quota reservation")
+        updated = self._conn.execute(
+            "UPDATE entry_quota_reservations SET reflected=1,accepted_event_id=? "
+            "WHERE reservation_id=? AND client_order_id=? AND reflected=0",
+            (accepted_event_id, reservation_id, client_order_id),
+        )
+        if updated.rowcount != 1:
+            raise ValueError("entry quota reservation missing, changed or already reflected")
+
     # --- signals and risk verdicts ---------------------------------------
     def save_signal(self, signal: Signal) -> None:
         self._exec(
@@ -916,6 +1141,28 @@ class Store:
                          (iso(utcnow()), "INFO", "order_submission_observed", "execution", row["value"]))
             conn.execute("DELETE FROM kv WHERE key=?", (f"submission_pending:{identifier}",))
 
+    def begin_protective_cancellation(self, order_id: str, position_id: int) -> str:
+        if (not isinstance(order_id, str) or not order_id or len(order_id) > 256
+                or type(position_id) is not int or position_id <= 0):
+            raise ValueError("invalid cancellation identity")
+        identifier = uuid.uuid4().hex
+        self.kv_set("cancellation_pending:" + identifier,
+                    {"order_id": order_id, "position_id": position_id})
+        return identifier
+
+    def complete_protective_cancellation(self, identifier: str) -> None:
+        """Normal-path acknowledgement only; not a recovery/reconciliation API."""
+        if (not isinstance(identifier, str) or len(identifier) != 32
+                or any(c not in '0123456789abcdef' for c in identifier)):
+            raise ValueError("invalid cancellation attempt")
+        with self.transaction() as conn:
+            deleted = conn.execute("DELETE FROM kv WHERE key=?", ("cancellation_pending:" + identifier,))
+            if deleted.rowcount != 1:
+                raise ValueError("cancellation attempt missing")
+
+    def has_pending_cancellation(self) -> bool:
+        return bool(self._query("SELECT 1 FROM kv WHERE key GLOB 'cancellation_pending:*' LIMIT 1"))
+
     def has_pending_submission(self) -> bool:
         return bool(self._query("SELECT 1 FROM kv WHERE key GLOB 'submission_pending:*' LIMIT 1"))
 
@@ -942,10 +1189,12 @@ class Store:
             COALESCE(SUM(CASE WHEN key GLOB 'fill_pending:*' THEN 1 ELSE 0 END), 0) AS fills,
             COALESCE(SUM(CASE WHEN key GLOB 'kill_incident_pending:*' THEN 1 ELSE 0 END), 0) AS incidents,
             COALESCE(SUM(CASE WHEN key='execution_observation_fault' THEN 1 ELSE 0 END), 0) AS observation,
-            COALESCE(SUM(CASE WHEN key GLOB 'submission_pending:*' THEN 1 ELSE 0 END), 0) AS submissions
+            COALESCE(SUM(CASE WHEN key GLOB 'submission_pending:*' THEN 1 ELSE 0 END), 0) AS submissions,
+            COALESCE(SUM(CASE WHEN key GLOB 'cancellation_pending:*' THEN 1 ELSE 0 END), 0) AS cancellations,
+            COALESCE(SUM(CASE WHEN key GLOB 'fill_processing:*' THEN 1 ELSE 0 END), 0) AS processing
             FROM kv"""
         )[0]
-        counts = {"unresolved_submissions": int(row["submissions"]), "pending_fill_callbacks": int(row["fills"]),
+        counts = {"processing_fill_claims": int(row["processing"]), "pending_cancellations": int(row["cancellations"]), "unresolved_submissions": int(row["submissions"]), "pending_fill_callbacks": int(row["fills"]),
                   "pending_kill_incidents": int(row["incidents"]),
                   "invalid_execution_observation": bool(row["observation"])}
         return {**counts, "recovery_required": any(counts.values()),
@@ -958,17 +1207,56 @@ class Store:
         return bool(self._query("SELECT 1 FROM kv WHERE key='execution_observation_fault' LIMIT 1"))
 
     def has_pending_fill(self) -> bool:
-        return bool(self._query("SELECT 1 FROM kv WHERE key GLOB 'fill_pending:*' LIMIT 1"))
+        return bool(self._query("SELECT 1 FROM kv WHERE key GLOB 'fill_pending:*' OR key GLOB 'fill_processing:*' LIMIT 1"))
 
-    def add_fill(self, fill: Fill, *, pending_id: str | None = None) -> None:
+    def claim_pending_fill(self, identifier: str, fill: Fill) -> None:
+        """One-use local callback claim; never automatically replay after a crash."""
+        if (not isinstance(identifier, str) or len(identifier) != 32
+                or any(c not in "0123456789abcdef" for c in identifier)):
+            raise ValueError("invalid pending fill id")
+        with self.transaction() as conn:
+            row = conn.execute("SELECT value FROM kv WHERE key=?", ("fill_pending:" + identifier,)).fetchone()
+            if row is None or json.loads(row["value"]) != self._pending_fill_payload(fill):
+                raise ValueError("pending fill missing or changed")
+            claimed = conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
+                ("fill_processing:" + identifier, row["value"], iso(utcnow())),
+            )
+            if claimed.rowcount != 1:
+                raise ValueError("pending fill already claimed; recovery required")
+
+    def require_pending_fill(self, identifier: str, fill: Fill) -> None:
+        """Pre-mutation callback check; final add_fill still checks transactionally."""
+        if (not isinstance(identifier, str) or len(identifier) != 32
+                or any(c not in "0123456789abcdef" for c in identifier)):
+            raise ValueError("invalid pending fill id")
+        rows = self._query("SELECT value FROM kv WHERE key=?", ("fill_pending:" + identifier,))
+        try:
+            if not rows or json.loads(rows[0]["value"]) != self._pending_fill_payload(fill):
+                raise ValueError("pending fill missing or changed")
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("invalid pending fill record") from exc
+
+    def add_fill(self, fill: Fill, *, pending_id: str | None = None, require_claim: bool = False,
+                 retain_pending: bool = False) -> None:
+        if (type(retain_pending) is not bool or type(require_claim) is not bool
+                or (retain_pending and not require_claim) or (require_claim and pending_id is None)):
+            raise ValueError("claimed fill requires pending callback identity")
         with self.transaction() as conn:
             if pending_id is not None:
+                if conn.execute("SELECT 1 FROM kv WHERE key=?", ("fill_accounted:" + pending_id,)).fetchone():
+                    raise ValueError("pending fill already accounted; recovery required")
                 if len(pending_id) != 32 or any(c not in "0123456789abcdef" for c in pending_id):
                     raise ValueError("invalid pending fill id")
                 row = conn.execute("SELECT value FROM kv WHERE key=?", (f"fill_pending:{pending_id}",)).fetchone()
                 if row is None or json.loads(row["value"]) != self._pending_fill_payload(fill):
                     raise ValueError("pending fill missing or changed")
-            conn.execute(
+                if require_claim:
+                    claim = conn.execute("SELECT value FROM kv WHERE key=?",
+                                         ("fill_processing:" + pending_id,)).fetchone()
+                    if claim is None or claim["value"] != row["value"]:
+                        raise ValueError("fill processing claim missing or changed")
+            inserted = conn.execute(
                 """INSERT INTO fills(ts,order_id,symbol,side,price,qty,fee,liquidity,payload)
                    VALUES(?,?,?,?,?,?,?,?,?)""",
                 (
@@ -987,8 +1275,61 @@ class Store:
                 "INSERT INTO events(ts,level,kind,actor,payload) VALUES(?,?,?,?,?)",
                 (iso(fill.ts), "INFO", "fill", "execution", json.dumps(fill.to_dict(), default=str)),
             )
-            if pending_id is not None:
+            if pending_id is not None and retain_pending:
+                if not require_claim:
+                    raise ValueError("retained pending fill requires processing claim")
+                persisted = conn.execute("SELECT * FROM fills WHERE id=?", (inserted.lastrowid,)).fetchone()
+                snapshot = dict(persisted)
+                snapshot.pop("id")
+                conn.execute("INSERT INTO accounted_fill_bindings VALUES (?,?,?,?)",
+                             (pending_id, inserted.lastrowid, json.dumps(self._pending_fill_payload(fill)),
+                              json.dumps(snapshot, sort_keys=True)))
+                self.kv_set("fill_accounted:" + pending_id, self._pending_fill_payload(fill))
+            if pending_id is not None and not retain_pending:
                 conn.execute("DELETE FROM kv WHERE key=?", (f"fill_pending:{pending_id}",))
+                if require_claim:
+                    conn.execute("DELETE FROM kv WHERE key=?", ("fill_processing:" + pending_id,))
+
+    @staticmethod
+    def validate_accounted_fill_binding(
+        conn: sqlite3.Connection, identifier: str, callback: dict[str, Any]
+    ) -> int:
+        """Check local immutable snapshots against their exact fill row, read-only.
+
+        Does not authenticate storage, prove venue economics, or authorize recovery.
+        """
+        lengths = conn.execute("SELECT length(CAST(callback_payload AS BLOB)),length(CAST(record AS BLOB)) "
+                               "FROM accounted_fill_bindings WHERE callback_id=?", (identifier,)).fetchone()
+        if lengths is None or any(size is None or size > 65536 for size in lengths):
+            raise ValueError("accounted fill binding missing or oversized")
+        binding = conn.execute("SELECT * FROM accounted_fill_bindings WHERE callback_id=?", (identifier,)).fetchone()
+        if (type(binding["fill_id"]) is not int or binding["fill_id"] <= 0
+                or json.loads(binding["callback_payload"]) != callback):
+            raise ValueError("accounted fill callback binding changed")
+        size = conn.execute("SELECT length(CAST(payload AS BLOB)) FROM fills WHERE id=?",
+                            (binding["fill_id"],)).fetchone()
+        if size is None or size[0] > 65536:
+            raise ValueError("bound accounted fill missing or oversized")
+        current = dict(conn.execute("SELECT * FROM fills WHERE id=?", (binding["fill_id"],)).fetchone())
+        current.pop("id")
+        if current != json.loads(binding["record"]):
+            raise ValueError("bound accounted fill record changed")
+        return int(binding["fill_id"])
+
+    def finish_accounted_fill(self, identifier: str, fill: Fill) -> None:
+        """Normal completion only, after committed accounting and protection work.
+
+        Never replays economics; a crash leaves the existing pending/claim blockers.
+        """
+        with self.transaction() as conn:
+            expected = self._pending_fill_payload(fill)
+            for prefix in ("fill_pending:", "fill_processing:", "fill_accounted:"):
+                row = conn.execute("SELECT value FROM kv WHERE key=?", (prefix + identifier,)).fetchone()
+                if row is None or json.loads(row["value"]) != expected:
+                    raise ValueError("accounted fill completion evidence missing or changed")
+            self.validate_accounted_fill_binding(conn, identifier, expected)
+            for prefix in ("fill_pending:", "fill_processing:"):
+                conn.execute("DELETE FROM kv WHERE key=?", (prefix + identifier,))
 
     def fills(
         self,
@@ -1029,14 +1370,79 @@ class Store:
         return {r["status"]: int(r["c"]) for r in rows}
 
     # --- positions --------------------------------------------------------
+    def next_exit_intent(self) -> str:
+        """Allocate a durable local intent token; gaps after failed exits are safe."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT value FROM kv WHERE key='exit_intent_sequence'").fetchone()
+            if row is None:
+                namespace, counter = uuid.uuid4().hex, 0
+            else:
+                try:
+                    state = json.loads(row["value"])
+                    namespace, counter = state["namespace"], state["counter"]
+                    if (set(state) != {"namespace", "counter"} or not isinstance(namespace, str)
+                            or len(namespace) != 32 or any(c not in '0123456789abcdef' for c in namespace)
+                            or type(counter) is not int or not 0 <= counter < 2**63 - 1):
+                        raise ValueError("invalid sequence")
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError("invalid durable exit intent sequence") from exc
+            counter += 1
+            conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES('exit_intent_sequence',?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                (json.dumps({"namespace": namespace, "counter": counter}), iso(utcnow())),
+            )
+            return f"{namespace}:{counter}"
+
+    def bind_exit_position(self, client_id: str, position_id: int, symbol: str, strategy: str) -> None:
+        """Insert-only local exit binding and lifecycle check in one transaction."""
+        if (not isinstance(client_id, str) or not client_id or len(client_id) > 256
+                or type(position_id) is not int or position_id <= 0
+                or not isinstance(symbol, str) or not symbol
+                or not isinstance(strategy, str) or not strategy):
+            raise ValueError("invalid exit position binding")
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT id FROM positions WHERE id=? AND symbol=? AND strategy=? AND closed_at IS NULL",
+                (position_id, symbol, strategy),
+            ).fetchone()
+            if row is None:
+                raise ValueError("exit position missing or changed")
+            payload = json.dumps({"position_id": position_id, "symbol": symbol, "strategy": strategy})
+            inserted = conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
+                ("exit_position:" + client_id, payload, iso(utcnow())),
+            )
+            if inserted.rowcount != 1:
+                raise ValueError("exit client identity already bound; refusing reuse")
+
+    def require_open_position_identity(self, pos: Position) -> None:
+        """Check a bound local lifecycle before in-memory mutation.
+
+        This read is not a transaction spanning ledger and fill application; callers
+        must still use identity-bound persistence and retain unresolved fill holds.
+        """
+        if type(pos.persisted_id) is not int or pos.persisted_id <= 0:
+            raise ValueError("position requires a persisted identity")
+        row = self._query(
+            "SELECT id FROM positions WHERE id=? AND symbol=? AND strategy=? AND opened_at=? "
+            "AND closed_at IS NULL",
+            (pos.persisted_id, pos.symbol, pos.strategy, iso(pos.opened_at)),
+        )
+        if not row:
+            raise ValueError("position identity missing or changed")
+
     def save_position(self, pos: Position) -> int:
         payload = json.dumps(_position_payload(pos), default=str)
         with self.transaction() as conn:
             row = conn.execute(
-                "SELECT id,payload FROM positions WHERE symbol=? AND strategy=? AND closed_at IS NULL",
+                "SELECT id,opened_at,payload FROM positions WHERE symbol=? AND strategy=? AND closed_at IS NULL",
                 (pos.symbol, pos.strategy),
             ).fetchone()
             if row:
+                if (row["opened_at"] != iso(pos.opened_at)
+                        or (pos.persisted_id is not None and pos.persisted_id != row["id"])):
+                    raise ValueError("position identity missing or changed")
                 # A later fill or stale writer must not overwrite a tightened stop. Keep
                 # accounting updates, but restore any persisted stronger protection.
                 try:
@@ -1070,7 +1476,10 @@ class Store:
                     "UPDATE positions SET qty=?, avg_entry=?, realized_pnl=?, fees=?, payload=? WHERE id=?",
                     (to_str(pos.qty), to_str(pos.avg_entry), to_str(pos.realized_pnl), to_str(pos.fees), payload, row["id"]),
                 )
-                return int(row["id"])
+                pos.persisted_id = int(row["id"])
+                return pos.persisted_id
+            if pos.persisted_id is not None:
+                raise ValueError("persisted position missing or already closed")
             cur = conn.execute(
                 """INSERT INTO positions(symbol,strategy,opened_at,closed_at,qty,avg_entry,realized_pnl,fees,payload)
                    VALUES(?,?,?,NULL,?,?,?,?,?)""",
@@ -1085,10 +1494,12 @@ class Store:
                     payload,
                 ),
             )
-            return int(cur.lastrowid or 0)
+            pos.persisted_id = int(cur.lastrowid or 0)
+            return pos.persisted_id
 
     def tighten_trailing_stop(
         self, symbol: str, strategy: str, candidate: Decimal, *, ts: datetime | None = None,
+        position_id: int | None = None,
     ) -> Decimal:
         """Atomically ratchet an open long's software stop and record the change.
 
@@ -1097,6 +1508,8 @@ class Store:
         """
         if not isinstance(candidate, Decimal) or not candidate.is_finite() or candidate <= 0:
             raise ValueError("trailing stop must be a finite positive Decimal")
+        if position_id is not None and (type(position_id) is not int or position_id <= 0):
+            raise ValueError("invalid expected position identity")
         with self.transaction() as conn:
             row = conn.execute(
                 "SELECT id,payload FROM positions WHERE symbol=? AND strategy=? AND closed_at IS NULL",
@@ -1104,6 +1517,8 @@ class Store:
             ).fetchone()
             if row is None:
                 raise ValueError("cannot tighten stop without a persisted open position")
+            if position_id is not None and row["id"] != position_id:
+                raise ValueError("position identity missing or changed")
             try:
                 payload = json.loads(row["payload"])
                 base = D(payload["stop"])
@@ -1121,7 +1536,7 @@ class Store:
                 "INSERT INTO events(ts,level,kind,actor,payload) VALUES(?,?,?,?,?)",
                 (iso(ts or utcnow()), "INFO", "trailing_stop_tightened", "portfolio", json.dumps({
                     "symbol": symbol, "strategy": strategy, "previous": to_str(current),
-                    "stop": to_str(candidate),
+                    "stop": to_str(candidate), "position_id": int(row["id"]),
                 })),
             )
             return candidate
@@ -1159,7 +1574,8 @@ class Store:
         cur = conn.execute(
             """UPDATE positions SET closed_at=?, exit_price=?, exit_reason=?, qty=?, realized_pnl=?,
                    fees=?, payload=?
-               WHERE symbol=? AND strategy=? AND opened_at=? AND closed_at IS NULL""",
+               WHERE symbol=? AND strategy=? AND opened_at=? AND closed_at IS NULL
+                 AND (? IS NULL OR id=?)""",
             (
                 iso(closed_at),
                 to_str(exit_price),
@@ -1171,6 +1587,8 @@ class Store:
                 pos.symbol,
                 pos.strategy,
                 iso(pos.opened_at),
+                pos.persisted_id,
+                pos.persisted_id,
             ),
         )
         return cur.rowcount
@@ -1192,6 +1610,85 @@ class Store:
                 conn, pos.strategy, loss=pos.realized_pnl < 0, closed_at=closed_at, now=now,
                 halve_at=halve_at, pause_at=pause_at, pause_hours=pause_hours,
             )
+
+    def loss_cooldowns(self, *, now: datetime) -> dict[str, datetime]:
+        """Restore bounded stop-loss restrictions; invalid/future records refuse."""
+        state = self.kv_get("loss_cooldowns_v1")
+        if state is None:
+            return {}
+        if (not isinstance(state, dict) or set(state) != {"version", "as_of", "until"}
+                or type(state["version"]) is not int or state["version"] != 1
+                or not isinstance(state["until"], dict) or len(state["until"]) > 1000):
+            raise ValueError("invalid persisted loss cooldown state")
+
+        def stamp(value: Any) -> datetime:
+            if not isinstance(value, str) or len(value) > 40:
+                raise ValueError("invalid persisted cooldown timestamp")
+            parsed = parse_iso(value)
+            if iso(parsed) != value:
+                raise ValueError("cooldown timestamp must be canonical UTC")
+            return parsed
+
+        recorded = stamp(state["as_of"])
+        if recorded > utc(now):
+            raise ValueError("loss cooldown clock moved backwards; recovery required")
+        result = {}
+        for symbol, raw in state["until"].items():
+            if not isinstance(symbol, str) or not symbol or len(symbol) > 100:
+                raise ValueError("invalid loss cooldown symbol")
+            until = stamp(raw)
+            if until < recorded:
+                raise ValueError("invalid loss cooldown interval")
+            if until > utc(now):
+                result[symbol] = until
+        return result
+
+    def record_loss_cooldown(self, symbol: str, *, until: datetime, now: datetime) -> dict[str, datetime]:
+        """Extend only; participate in closing-fill transaction when called there."""
+        if (not isinstance(symbol, str) or not symbol or len(symbol) > 100
+                or utc(until) < utc(now)):
+            raise ValueError("invalid loss cooldown request")
+        with self.transaction():
+            current = self.loss_cooldowns(now=now)
+            current[symbol] = max(current.get(symbol, utc(until)), utc(until))
+            if len(current) > 1000:
+                raise ValueError("loss cooldown symbol budget exceeded")
+            self.kv_set("loss_cooldowns_v1", {"version": 1, "as_of": iso(now),
+                        "until": {key: iso(value) for key, value in sorted(current.items())}})
+            return current
+
+    def accounting_position_state(self) -> list[dict[str, Any]]:
+        """Bounded local economic/lifecycle state; excludes moving protection fields.
+
+        Caller owns the transaction when combining this with an accounting checkpoint.
+        Row columns and payload must agree before either representation is trusted.
+        """
+        with self._lock:
+            budget = self._conn.execute(
+                "SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))),0) "
+                "FROM positions WHERE closed_at IS NULL"
+            ).fetchone()
+            if budget[0] > 10000 or budget[1] > 16 * 1024 * 1024:
+                raise ValueError("accounting position state exceeds validation budget")
+            rows = self._conn.execute(
+                "SELECT * FROM positions WHERE closed_at IS NULL ORDER BY id"
+            ).fetchall()
+            result = []
+            keys = ("symbol", "strategy", "opened_at", "qty", "avg_entry", "fees", "realized_pnl")
+            for row in rows:
+                payload = json.loads(row["payload"])
+                if not isinstance(payload, dict) or any(payload.get(key) != row[key] for key in keys):
+                    raise ValueError("accounting position columns and payload disagree")
+                for key in ("qty", "avg_entry", "fees", "realized_pnl"):
+                    raw = row[key]
+                    if not isinstance(raw, str) or len(raw) > 200:
+                        raise ValueError("invalid persisted accounting amount")
+                    value = D(raw)
+                    if (not value.is_finite() or key in ("qty", "avg_entry") and value <= ZERO
+                            or key == "fees" and value < ZERO):
+                        raise ValueError("invalid persisted accounting amount")
+                result.append({"id": row["id"], **{key: row[key] for key in keys}})
+            return result
 
     def open_positions(self) -> list[Position]:
         rows = self._query("SELECT * FROM positions WHERE closed_at IS NULL ORDER BY opened_at")
@@ -1332,7 +1829,7 @@ class Store:
                 current.get("incident_tracking_failed") or conn.execute(
                     "SELECT 1 FROM kv WHERE key GLOB 'kill_incident_pending:*' LIMIT 1"
                 ).fetchone() is not None or conn.execute(
-                    "SELECT 1 FROM kv WHERE key GLOB 'submission_pending:*' OR key GLOB 'fill_pending:*' LIMIT 1"
+                    "SELECT 1 FROM kv WHERE key GLOB 'submission_pending:*' OR key GLOB 'fill_pending:*' OR key GLOB 'fill_processing:*' OR key GLOB 'cancellation_pending:*' LIMIT 1"
                 ).fetchone() is not None or conn.execute(
                     "SELECT 1 FROM kv WHERE key IN ('ramp_incident_tracking_invalid', 'execution_observation_fault')"
                 ).fetchone() is not None
@@ -1641,6 +2138,7 @@ def _position_from_row(row: sqlite3.Row) -> Position:
     p = json.loads(row["payload"])
     trailing = p.get("trailing_stop")
     return Position(
+        persisted_id=int(row["id"]),
         symbol=p["symbol"],
         strategy=p["strategy"],
         qty=D(p["qty"]),

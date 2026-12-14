@@ -107,6 +107,7 @@ class KillSwitch:
                 and not self.store.has_pending_kill_incident()
                 and not self.store.has_pending_fill()
                 and not self.store.has_pending_submission()
+                and not self.store.has_pending_cancellation()
                 and not self.store.has_execution_observation_fault()
                 and not self.store.has_invalid_ramp_tracking())
 
@@ -131,6 +132,7 @@ class KillSwitch:
             ('pending_kill_incident', self.store.has_pending_kill_incident),
             ('pending_fill', self.store.has_pending_fill),
             ('pending_submission', self.store.has_pending_submission),
+            ('pending_cancellation', self.store.has_pending_cancellation),
             ('execution_observation_fault', self.store.has_execution_observation_fault),
             ('invalid_ramp_tracking', self.store.has_invalid_ramp_tracking),
         )

@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 1506 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2274 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -324,3 +324,214 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Backfill completion requires exact closed-bar coverage and no gaps/error/stuck cursor; exhaustion alone cannot certify missing edges or empty history.
 
 - [x] Resume state binds source/seed or exchange/testnet and archive root; legacy/mismatched/corrupt/oversized state refuses unchanged. Archive content authentication remains open.
+
+- [x] Exact-timestamp resume keys and matching chunk metadata prevent intraday completion aliasing; old date keys refetch.
+
+- [x] Validate backfill identity/grid/OHLCV and refuse conflicting duplicate completion; malformed pages fail incomplete.
+
+- [x] Bounded strict-JSON atomic resume replacement with file fsync and failure-preservation tests; concurrency/power-loss/Windows acceptance remains open.
+
+- [x] Bind archive candle/spread-stat filters as SQL parameters; enforce strict bounded candle query limit.
+
+- [x] Remove stale path-only archive reader cache; fresh independent results observe appends/replacements and isolate caller mutations.
+
+- [x] Bind saved/loaded Position objects to local SQLite row IDs; refuse stale update/reinsertion and bound same-timestamp ABA close. Legacy unbound and symbol-only mutations remain open.
+
+- [x] Engine trailing-stop writes require saved position identity; transaction checks expected ID and audit includes actual ID. Legacy optional-ID direct callers remain.
+
+- [x] Pre-fill check validates existing local position lifecycle before ledger mutation; stale/read-failed identity holds entries. Full-suite1545 plus subsequently added passing engine regression; atomicity/order-to-position binding remains open.
+
+- [x] Exit lifecycle/fraction checks precede protection cancellation and SELL submission; stale/read-failed identity latches local hold. Late-fill binding/atomic recovery remains open.
+
+- [x] Engine exit client identity persists originating position before placement; present mismatched late SELL bindings refuse ledger mutation. Legacy/protective coverage and concurrent atomic binding remain open.
+
+- [x] Atomic insert-only exit binding with same-transaction open lifecycle check; concurrent two-store claim test proves one winner. Network/fill atomicity remains open.
+
+- [x] Durable namespaced exit sequence replaces process-local counter; concurrent allocation/restart/corruption tests. Restored DB forks and economic-intent recovery remain open.
+
+- [x] New protective stops get persisted lifecycle validation, durable intent IDs and pre-placement position bindings. Prior-protection reconciliation/quantity and legacy coverage remain open.
+
+- [x] Refuse repeated protection until reconciled; exit SELL requires exact confirmed cancellation and post-cancel lifecycle/quantity recheck. Automated replacement and durable cancellation recovery remain open.
+
+- [x] Protection replacement/cancellation uncertainty persists observation fault after local latch; fresh-switch and persistence-failure refusal tests. Pre-cancel crash journal remains open.
+
+- [x] Journal protective cancellation before adapter call; unresolved attempts block entries/resets and surface in diagnostics after restart. Normal completion is attempt-scoped; authenticated recovery remains open.
+
+- [x] Cancellation journal spans cancel-to-replacement-exit submission; None/error/interruption retains entry block. Returned-order/fill evidence acceptance remains open.
+
+- [x] Validate replacement exit acknowledgement identity/type/side/reduce-only/quantities/status and persisted lifecycle binding before clearing cancellation handoff. Open order is not resolved exposure.
+
+- [x] Cancel-handoff status must be enum and agree with filled quantity; returned quantity must match lot-rounded request, not silently undersize.
+
+- [x] Validate protective acknowledgement against request; ambiguous placement faults/propagates instead of blind flatten alongside unknown stop. Independent recovery and pre-placement journal remain open.
+
+- [x] Engine protection submission intent spans adapter call through local order/position persistence; ambiguous/save-failed placement remains pending. Last full1585/2 plus subsequently passing save-failure integration case.
+
+- [x] Ledger validates fill identities/aware timestamp/Side/positive finite Decimal price/quantity/nonnegative finite fee before mutation;30 adversarial BUY/SELL preservation cases.
+
+- [x] Validate opening EntryPlan identity/stop-target/ATR/bar count before ledger cash mutation;13 malformed-plan preservation cases.
+
+- [x] Bounded affected-position/totals rollback on ledger fill exceptions and nonfinite derived state; original position reference preserved. Not durable crash atomicity.
+
+- [x] Verify pending callback identity/payload before ledger mutation; commit-time validation retained. Venue deduplication and transaction-wide crash safety remain open.
+
+- [x] Transactional one-use local pending callback claim before engine ledger application; concurrent/restart replay refused. Venue-trade deduplication/claim retention/recovery remain open.
+
+- [x] Engine/manager pending fill recording enforces matching claim at commit; fill/event and pending/processing cleanup atomic. Position/risk transaction still separate.
+
+- [x] Unified fill exception boundary holds locally, retains callback/claim, audits best-effort and propagates failures; no silent ledger-error completion.
+
+- [x] Read-only pending-fill inspector reports processing claim presence without replay authority; mismatched claim fails inspection and limits include claims.
+
+- [x] Orphan processing claims block entries/resets, appear in recovery counts and cause explicit read-only inspection refusal; no automatic legacy cleanup.
+
+- [x] Observed same-quantity cumulative notional changes fault rather than silently dropping correction; no fabricated adjustment fill. Venue trade history/re-poll coverage remains open.
+
+- [x] Unknown/missing/nonstring observed venue order statuses refuse before cache mutation instead of defaulting to SUBMITTED.
+
+- [x] Present venue order/client/symbol/side identity fields must match tracked order before cache mutation; missing optional fields remain unverified.
+
+- [x] Creation response requires usable venue order ID before cache/acknowledgement; malformed IDs fault with submission intent retained.
+
+- [x] CCXT request finite positive Decimal/enums/required prices and lot-rounded-positive quantity checked before submission reservation/network.
+
+- [x] Validate positive finite float transport range before submission and after price/quantity rounding; overflow/underflow/zero-price tests.
+
+- [x] Refuse off-grid protective trigger prices instead of implicit rounding; STOP_MARKET/STOP_LIMIT coverage. Engine quantized protection planning remains open.
+
+- [x] Enforce valid finite min/max quantity and refuse out-of-bounds rounded venue requests without clamping. Market metadata provenance/dust handling remains open.
+
+- [x] Load supplied venue maximum quantity and preserve explicit zero maker/taker fee metadata; reject invalid bounds/fees. Missing-field defaults remain unverified.
+
+- [x] Publish market-rule reload only after all symbols validate; strict minimum metadata and bound ordering preserve previous snapshot on failure.
+
+- [x] Respect declared CCXT decimal-place vs tick-size precision; refuse unsupported significant-digit/unknown modes. Absent-mode legacy compatibility remains unverified.
+
+- [x] Engine protection ceiling-quantizes effective long stop, persists strengthening and refuses unrepresentable full quantity instead of partial coverage. Last full1730/2 plus health75 including new regression.
+
+- [x] Limit/stop-limit minimum notional from rounded submitted values, including exact-boundary acceptance.
+- [x] Conservative side-consistent stop-limit trigger/limit validation after tick rounding.
+- [x] Exact lot-grid reduce-only quantity, including cached intent identity (no silent dust rounding).
+- [ ] Venue-specific market/stop-market notional using trustworthy reference and filter semantics; explicit dust recovery.
+
+- [x] Binance spot market/stop-market submission notional policy using fresh direct venue-average reference and explicit filter flags; unsupported windows/venues refuse.
+- [x] Explicit conservative dust plans/journals and persistent execution hold; no silent writeoff/topup/partial coverage.
+- [x] Private terminal-order economic-trade evidence with identity/base/quote/fee-currency checks and bounded completeness refusal; read-only CLI.
+- [ ] Global authoritative reconciliation: all relevant orders, paginated trades/balances/external activity, economic-ID deduplication and crash-atomic accounting recovery.
+- [ ] Automated reconciled dust execution and real testnet acceptance; future stop activation is not certified by submission preflight.
+
+- [x] Immutable economic evidence registry: explicit scoped IDs, revalidation, restart/concurrent deduplication, conflict refusal and transactional batch+audit rollback.
+- [ ] Connect economic IDs to crash-atomic accounting application; registry remains evidence-only, not replay authority.
+
+- [x] Bind recovery account labels immutably to private SPOT UID, bracket evidence queries with stable UID, deduplicate aliases by UID and isolate legacy unbound evidence.
+- [ ] Independently verify endpoint/environment provenance and live/testnet behavior; UID binding is not global account reconciliation or signed replay authority.
+
+- [x] Paginate terminal-order trades from inclusive fromId=0 with strict cursor/row/page/whole-operation budgets; refuse incomplete histories and retain multi-page evidence atomically.
+
+- [x] Read-only private Binance spot inventory with stable UID bracketing, repeated balance/open-order comparison and full fixed-trigger order quantities; no atomic/release claim.
+- [ ] Compare inventory to durable local strategy ownership, cash and protection bindings plus complete history before authoritative reconciliation.
+
+- [x] Read-only private inventory vs local lifecycle/order/protection/asset and latest cash-snapshot diagnostics; explicit unknown/mismatch results, no release authority.
+- [ ] Crash-atomic current cash/fill/risk accounting and global history/provenance verification remain required before authoritative recovery.
+
+- [x] Include private UID binding and unresolved durable recovery markers/fault in the same read-only comparison snapshot; unknown local order statuses refuse.
+
+- [x] Exact economic base/quote/fee-currency cash-flow reconstruction with scoped dedup/conflict refusal; explicit baseline diagnostics and read-only retained-cashflows CLI.
+- [ ] Verified opening baseline/complete account activity and transactional applied position/cash/risk state are still required for recovery authority.
+
+- [x] Private active/terminal order discovery with explicit inclusive orderId pagination, stable UID and bounded refusal; read-only order-history CLI.
+- [ ] Establish all-symbol/history retention coverage and collect each required order's authoritative trades/external activity before global reconciliation.
+
+- [x] Bounded multi-symbol inventory/order/trade/asset-movement scan with whole-operation caps and repeated history/inventory drift refusal; no partial persistence/replay.
+- [ ] Complete external-flow/baseline/account-market/retention coverage, atomic evidence retention/application and real exchange acceptance before global recovery authority.
+
+- [x] Atomic bounded multi-order terminal-evidence retention with account/mode/conflict checks, audit rollback and concurrent/restart dedup; explicit scan opt-in only.
+- [ ] Persist complete evidence-bound scan authority and crash-atomic position/cash/risk/fill application; terminal retention does not satisfy these.
+
+- [x] Opt-in immutable full scan observation receipts committed atomically with terminal evidence/bindings/audits; canonical hash/dedup and consistency validation, no authority claim.
+- [ ] Independent signed provenance/freshness/coverage approval and crash-atomic applied accounting still required; receipt hash is not a recovery approval.
+
+- [x] Read-only bounded receipt hash/canonical/index/report/account-binding/order/trade consistency verifier and scan-receipt CLI; no provenance/freshness/recovery approval claim.
+
+- [x] Store transaction rollback covers interrupts and COMMIT failures; rollback-failed connections retired, postcommit ambiguity propagated; actual subprocess before/after commit recovery tests.
+- [ ] Apply complete position/cash/risk/fill state within crash-safe durable transaction; sandbox transaction tests do not establish global accounting or power-loss/Windows acceptance.
+
+- [x] Engine task cancellation during fill/protection latches holds before fallible diagnostics and preserves original exception/unresolved journals; actual asyncio cancellation regression coverage.
+
+- [x] Adapter private submit/cancel/final-query/poll/evidence cancellation holds original guard, retains unknown outcomes and propagates interruption even when fault persistence fails.
+
+- [x] Require explicit cumulative fill quantity; absent/null observations cannot be acknowledged as zero-fill submission outcomes.
+
+- [x] Enforce explicit partial/new/rejected quantity consistency and normalize generic CCXT open partials before cache mutation.
+
+- [x] Require full quantity for venue closed/FILLED, preserve canceled/expired partial execution and refuse cached terminal status reopening/reclassification.
+
+- [x] Refuse missing fee-object cost, positive nonquote/unknown currency, nonempty multi-fee arrays and decreasing cumulative scalar fee before cache mutation.
+
+- [x] Callback-accepted fee observation watermark; same-quantity fee changes fault/hold without invented zero-quantity adjustment or watermark advancement.
+
+- [x] Positive adapter fills require synchronous callable/None callback return; invalid delivery holds without watermark or submission-fence acknowledgement.
+
+- [x] Refuse same-order re-entrant fill callback delivery and observed-order mutation before advancing delivery watermarks.
+
+- [x] Recheck complete entry authority after awaited reference I/O; changed exchange client/market rules refuse before submission intent reservation.
+
+- [x] Bounded oldest-first cached-terminal observation rechecks during drain, with interval/attempt throttling and uncertainty holds; detect observed late corrections.
+
+- [x] Terminal audit permanent/missing-result failures latch original-guard hold before propagating; cancellation and backward-clock refusal regression tested. No automatic hold release.
+
+- [x] Explicit cumulative quote cost must be finite/nonnegative and exactly match filled quantity × average before cache/callback acceptance; unavailable cost remains unknown.
+
+- [x] Explicit order amount/remaining metadata must match cached quantity and quantity minus cumulative fills, including canceled partials and immediate submission responses.
+
+- [x] Durable shadow economic journal with economic-ID deduplication, multiasset commission movements, atomic conflict rollback, concurrent connections and process-exit/reopen tests. Live fill/position/risk integration remains open.
+
+- [x] Single/batch terminal evidence retention journals exact shadow trade movements in the same transaction as evidence, UID binding and audit; any conflict/audit failure rolls back all new state.
+
+- [x] Bounded read-only journal-replay rebuilds relative asset movements from validated payloads, checks saved vectors and emits a scope-bound local digest; no live application/release.
+
+- [x] Optional journal replay cross-check verifies retained order payloads/trade index and shadow journal identity sets/attribution within one bounded read-only snapshot.
+
+- [x] Transactional normal-engine fill accounting, local callback applied receipt, exact cash/totals checkpoint restore, stale-checkpoint refusal, memory rollback and separate post-commit protection with pending hold. Venue-ID/actual-asset fee ingestion and authenticated recovery still open.
+
+- [x] Position-bound accounting checkpoint version2 validates exact persisted open economic/lifecycle rows at restart and before normal fill commits; row/payload conflicts refuse. Unbound version1 checkpoints require explicit recovery, not automatic adoption.
+
+- [x] Persist stop-loss symbol cooldowns with the normal closing-fill transaction and restore on startup; extend-only writes, bounded strict state validation and backward-clock refusal. Full risk-state/legacy reconstruction remains open.
+
+- [x] Read-only pending-fill inspection cross-checks accounted receipts/claims, reports local accounting-recorded vs unaccounted-or-legacy stages, and refuses inconsistent/oversized receipts without replay/release authority.
+
+- [x] Bind newly accounted callbacks to exact local fill-row IDs and record snapshots in the accounting transaction; normal completion/read-only inspection refuse missing/changed bindings or fill rows. Not venue-ID authority.
+
+- [x] Before normal fill accounting, compare in-memory monetary totals and serialized position economics/identities against the current checkpoint; refuse drift without blessing a new checkpoint.
+
+- [x] Normal engine entry admission checks local checkpoint/persisted economics/memory/active cooldown consistency before risk, after awaited research and before manager submission; uncertainty holds before diagnostics.
+
+- [x] Engine-built manager binds a one-time synchronous accounting admission callback and rechecks immediately before every non-reduce-only placement attempt after waits/retry gaps; failed/replaced/non-explicit approval holds. Standalone/direct adapter authority remains open.
+
+- [x] Manager minute/day accepted-order quotas and rejection storm checks now consult persisted submission/recovery/rejection events across restart; entry-attempt recheck and backward-time/history-error hold tested. Complete venue history/admission reservations remain open.
+
+- [x] Serialize manager entry quota reservations in SQLite before adapter attempts; unresolved/rejected attempts retain capacity, and event-bound accepted/recovered transitions replace reservations atomically without double counting. Direct adapter/global venue quota coverage remains open.
+
+- [x] Active reflected quota slots require matching accepted event type/identity/time/link; missing/changed event history refuses counts/reservation. Local checks do not authenticate history or solve full backlog.
+
+- [x] Accepted/recovered order persistence failure now holds through original guard and raises a non-retry submission-persistence error; local transient-shaped failures cannot trigger blind resend.
+
+- [x] Manager submission boundary contains task/system/unhandled failures with original-guard hold before best-effort diagnostics; original exceptions propagate and reservations remain intact.
+
+- [x] Retain immutable validated typed entry-plan/request context before manager adapter submission when a plan is supplied, with bounded read-only retrieval/digest and conflict refusal; no automatic plan adoption or fill replay.
+
+- [x] Serialize concurrent entry-plan retention with insert-first immutable winner comparison; bound existing payload/digest before loading in retention and read-only lookup. Two-connection same/conflicting writers and oversized-column refusal tested.
+
+- [x] Before first plan consumption, compare live plan and bounded persisted context against the digest retained at submission; missing/changed context holds entries. Accounting rollback restores the consumption binding; later partial fills keep existing behavior.
+
+- [x] Match each process-bound entry callback (including later partial fills) to retained request symbol/strategy/side and positive per-callback quantity no larger than the request before accounting mutation; conflicts retain pending evidence and hold entries. Cumulative fills and venue identity remain open.
+
+- [x] Enforce cumulative locally accounted entry quantity against retained request within engine accounting transaction, using exact callback bindings and bounded history; refuse unbound/corrupt/oversized history. Venue-ID deduplication and authenticated restart recovery remain open.
+
+- [x] Retain immutable bounded request context for every manager placement (including exits and planless entries) before adapter I/O; process-bound callbacks validate request identity and cumulative local quantity before accounting. Legacy/restart/direct adapter coverage and venue IDs remain open.
+
+- [x] Engine protective-stop placement binds immutable request context before adapter I/O with actual adapter mode, retaining its separate unresolved-submission fence; protective callbacks now participate in process-bound request/cumulative checks.
+
+- [x] Commit protective accepted-order row, position stop-order link and engine submission acknowledgement in one transaction; restore memory link on ordinary/system interruption and retain pending intent on rollback.
+
+- [x] Contain task/system interruption during protective cancellation and replacement exit submission; preserve original errors despite failed fault diagnostics, retain cancellation markers and roll back failed post-cancel stop-link writes in memory/DB.

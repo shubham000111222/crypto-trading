@@ -353,6 +353,161 @@ def cmd_venue_observe(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_venue_inventory(args: argparse.Namespace) -> int:
+    """Collect private spot inventory without local mutation or reset authority."""
+    from .data.hub import MarketData
+    from .execution.account_inventory import collect_account_inventory
+    from .execution.adapters.ccxt_live import CcxtLiveAdapter
+
+    cfg = _config(args)
+    if cfg.mode not in (Mode.LIVE, Mode.TESTNET):
+        print("venue-inventory requires live/testnet mode", file=sys.stderr)
+        return 2
+
+    retain_receipt = getattr(args, "retain_scan_receipt", False)
+    retain = getattr(args, "retain_terminal_evidence", False) or retain_receipt
+    if retain:
+        import re
+
+        if not isinstance(args.account_scope, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", args.account_scope):
+            print("retention requires an explicit nonsecret --account-scope label", file=sys.stderr)
+            return 2
+
+    async def collect() -> dict[str, Any]:
+        clock = Clock()
+        adapter = CcxtLiveAdapter(cfg, MarketData(cfg.symbol_names()), clock, testnet=cfg.mode is Mode.TESTNET)
+        try:
+            await adapter.connect()
+            if getattr(args, "scan_history", False):
+                from .execution.reconciliation_scan import scan_reconciliation
+
+                report = await scan_reconciliation(
+                    adapter.exchange, symbols=cfg.symbol_names(), mode=cfg.mode.value, clock=clock
+                )
+                inventory = report["closing_inventory"]
+            else:
+                report = await collect_account_inventory(adapter.exchange, mode=cfg.mode.value, clock=clock)
+                inventory = report
+            if args.compare_local:
+                from .execution.protection_comparison import compare_protection
+
+                report["local_comparison"] = compare_protection(
+                    inventory, path=cfg.settings.db_path, quote=cfg.settings.quote_currency,
+                    symbols={symbol: adapter.exchange.markets[symbol]["id"] for symbol in cfg.symbol_names()},
+                )
+            return report
+        finally:
+            await adapter.close()
+
+    try:
+        result = asyncio.run(collect())
+        if retain:
+            from .core.store import Store
+            from .execution.evidence_registry import retain_execution_batch
+
+            reports = result["terminal_executions"]
+            if not reports:
+                raise ValueError("no terminal evidence to retain")
+            store = Store(cfg.settings.db_path)
+            try:
+                if retain_receipt:
+                    from .execution.scan_receipts import retain_scan_receipt
+
+                    result["scan_retention"] = retain_scan_receipt(store, result, account_scope=args.account_scope)
+                else:
+                    result["terminal_retention"] = retain_execution_batch(
+                        store, reports, mode=cfg.mode.value, account_scope=args.account_scope
+                    )
+            finally:
+                store.close()
+    except Exception:  # noqa: BLE001 - do not expose credentials/private endpoint error payloads
+        print("private inventory unavailable or invalid; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_scan_receipt(args: argparse.Namespace) -> int:
+    """Verify stored observation consistency without migration or recovery approval."""
+    from .execution.scan_receipts import inspect_scan_receipt
+
+    cfg = _config(args)
+    try:
+        result = inspect_scan_receipt(Path(cfg.settings.db_path), digest=args.digest)
+        if result["mode"] != cfg.mode.value:
+            raise ValueError("receipt mode mismatch")
+    except Exception:  # noqa: BLE001 - do not expose raw stored private evidence
+        print("scan receipt unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_journal_replay(args: argparse.Namespace) -> int:
+    """Read-only relative asset projection; never clears holds or applies fills."""
+    from .execution.economic_journal import replay_journal
+
+    cfg = _config(args)
+    try:
+        result = replay_journal(Path(cfg.settings.db_path), mode=cfg.mode.value, account_uid=args.account_uid,
+                                compare_evidence=args.compare_evidence)
+    except Exception:  # noqa: BLE001 - avoid raw private payloads in diagnostics
+        print("journal replay unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_retained_cashflows(args: argparse.Namespace) -> int:
+    """Reconstruct retained economic movements without touching accounting state."""
+    from .execution.cashflow import retained_movements
+
+    cfg = _config(args)
+    try:
+        result = retained_movements(Path(cfg.settings.db_path), mode=cfg.mode.value, account_uid=args.account_uid)
+    except Exception:  # noqa: BLE001 - bounded diagnostic failure, no raw private payloads
+        print("retained cashflows unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
+def cmd_order_evidence(args: argparse.Namespace) -> int:
+    """Query private order evidence/discovery without changing accounting or holds."""
+    from .data.hub import MarketData
+    from .execution.adapters.ccxt_live import CcxtLiveAdapter
+    from .execution.order_reconciliation import reconcile_terminal_order
+
+    cfg = _config(args)
+    if cfg.mode not in (Mode.LIVE, Mode.TESTNET) or args.symbol not in cfg.symbol_names():
+        print("private order queries require live/testnet mode and a configured symbol", file=sys.stderr)
+        return 2
+
+    async def collect() -> dict[str, Any]:
+        adapter = CcxtLiveAdapter(cfg, MarketData(cfg.symbol_names()), Clock(), testnet=cfg.mode is Mode.TESTNET)
+        try:
+            await adapter.connect()
+            if getattr(args, "discover_history", False):
+                from .execution.order_history import discover_orders
+
+                report = await discover_orders(adapter.exchange, symbol=args.symbol, from_order_id=args.from_order_id)
+            else:
+                report = await reconcile_terminal_order(adapter.exchange, args.symbol, args.order_id)
+            report["mode"] = cfg.mode.value
+            report["observed_at"] = iso(Clock().now())
+            return report
+        finally:
+            await adapter.close()
+
+    try:
+        result = asyncio.run(collect())
+    except Exception:  # noqa: BLE001 - never expose credentials/raw private responses
+        print("private order evidence unavailable or inconsistent; holds unchanged", file=sys.stderr)
+        return 1
+    _print(result)
+    return 0
+
+
 def cmd_pending_submissions(args: argparse.Namespace) -> int:
     """Inspect unresolved network intents without authorizing release or replay."""
     from .execution.submission_inspection import SubmissionInspectionError, inspect_pending_submissions
@@ -1056,6 +1211,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     venue_observe = sub.add_parser("venue-observe", help="read venue balances and open orders (not reset or safety evidence)")
     venue_observe.add_argument("--compare-local", action="store_true", help="diagnose differences against local DB (read-only)")
+
+    venue_inventory = sub.add_parser("venue-inventory", help="private Binance spot balances/open orders (no reset authority)")
+    venue_inventory.add_argument("--compare-local", action="store_true", help="diagnose local lifecycle/protection/cash differences")
+
+    receipt = sub.add_parser("scan-receipt", help="read-only local scan receipt integrity check; not recovery approval")
+    receipt.add_argument("--digest", required=True)
+
+    journal = sub.add_parser("journal-replay", help="read-only shadow asset projection and consistency digest; no live application/release")
+    journal.add_argument("--account-uid", required=True)
+    journal.add_argument("--compare-evidence", action="store_true", help="cross-check retained order/trade evidence in the same snapshot")
+
+    cashflows = sub.add_parser("retained-cashflows", help="read-only asset movements from UID-bound evidence; not complete accounting")
+    cashflows.add_argument("--account-uid", required=True)
+
+    scan = sub.add_parser("reconciliation-scan", help="bounded private multi-symbol evidence scan; no replay/reset")
+    scan.add_argument("--compare-local", action="store_true", help="also diagnose local protection against closing inventory")
+    scan.add_argument("--retain-terminal-evidence", action="store_true", help="atomically retain terminal evidence in local DB; does not apply fills or clear holds")
+    scan.add_argument("--retain-scan-receipt", action="store_true", help="atomically retain full scan observations and terminal evidence; no recovery authority")
+    scan.add_argument("--account-scope", default=None, help="explicit nonsecret account label required for retention")
+    scan.set_defaults(scan_history=True)
+
+    order_history = sub.add_parser("order-history", help="bounded private Binance spot order discovery (read-only)")
+    order_history.add_argument("--symbol", required=True)
+    order_history.add_argument("--from-order-id", default="0")
+    order_history.set_defaults(discover_history=True)
+
+    order_evidence = sub.add_parser("order-evidence", help="private Binance terminal-order/trade evidence (no replay/reset)")
+    order_evidence.add_argument("--symbol", required=True)
+    order_evidence.add_argument("--order-id", required=True)
 
     sub.add_parser("pending-submissions", help="inspect unresolved submission intents (read-only)")
     sub.add_parser("pending-fills", help="inspect pending fill callbacks (read-only; not recovery evidence)")
@@ -2063,6 +2247,7 @@ def cmd_backfill_history(args: argparse.Namespace) -> int:
     """
     from .data.archive import Archive
     from .data.backfill import Backfill, rest_fetcher, synthetic_fetcher
+    from .data.resume_state import write_resume_state
 
     cfg = _config(args)
     symbols = [s.strip() for s in (args.symbols or ",".join(cfg.symbol_names())).split(",") if s.strip()]
@@ -2117,9 +2302,14 @@ def cmd_backfill_history(args: argparse.Namespace) -> int:
         try:
             for chunk_start, chunk_end in plan:
                 for symbol in symbols:
-                    key = f"{symbol}|{args.timeframe}|{chunk_start.date()}|{chunk_end.date()}"
+                    # Dates alone alias different intraday requests and can silently
+                    # skip a longer window using a shorter window's completion.
+                    bounds = [chunk_start.isoformat(), chunk_end.isoformat()]
+                    key = f"{symbol}|{args.timeframe}|{bounds[0]}|{bounds[1]}"
                     done = chunks.get(key)
-                    if done and done.get("complete") and not args.retry_incomplete:
+                    if (isinstance(done, dict) and done.get("complete") is True
+                            and done.get("chunk") == bounds and done.get("symbol") == symbol
+                            and done.get("timeframe") == args.timeframe and not args.retry_incomplete):
                         rows.append({**done, "skipped": True})
                         continue
                     candles, report = await backfill.run(symbol, args.timeframe, chunk_start, chunk_end)
@@ -2131,8 +2321,7 @@ def cmd_backfill_history(args: argparse.Namespace) -> int:
                     chunks[key] = {k: v for k, v in entry.items() if k != "archived_files"}
                     rows.append(entry)
                     state["updated_at"] = utcnow().isoformat()
-                    state_path.parent.mkdir(parents=True, exist_ok=True)
-                    state_path.write_text(json.dumps(state, indent=2, default=str))
+                    write_resume_state(state_path, state)
         finally:
             closer = getattr(fetcher, "aclose", None)
             if closer is not None:
@@ -3007,6 +3196,13 @@ def main(argv: list[str] | None = None) -> int:
         "run": cmd_run,
         "live-check": cmd_live_check,
         "venue-observe": cmd_venue_observe,
+        "order-evidence": cmd_order_evidence,
+        "order-history": cmd_order_evidence,
+        "retained-cashflows": cmd_retained_cashflows,
+        "journal-replay": cmd_journal_replay,
+        "scan-receipt": cmd_scan_receipt,
+        "venue-inventory": cmd_venue_inventory,
+        "reconciliation-scan": cmd_venue_inventory,
         "pending-submissions": cmd_pending_submissions,
         "pending-fills": cmd_pending_fills,
         "status": cmd_status,

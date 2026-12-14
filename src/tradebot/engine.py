@@ -19,7 +19,8 @@ import contextlib
 import json
 import shutil
 from collections import deque
-from dataclasses import dataclass, field, replace
+from copy import deepcopy
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -34,8 +35,10 @@ from .core.models import (
     EquitySnapshot,
     Fill,
     KillLevel,
+    Order,
     OrderBook,
     OrderRequest,
+    OrderStatus,
     OrderType,
     Position,
     Regime,
@@ -43,7 +46,7 @@ from .core.models import (
     Signal,
     Trade,
 )
-from .core.money import ZERO, D, round_qty, to_str
+from .core.money import ZERO, D, round_price, round_qty, to_str
 from .core.store import Store
 from .data.feed import BaseFeed, make_feed
 from .data.hub import MarketData
@@ -209,6 +212,7 @@ class Engine:
         self._last_alert_flush: datetime | None = None
         self.starting_capital = config.settings.starting_capital_usdt
         self.ramp = RampController(config, store)
+        self._accounting_checkpoint: dict[str, Any] | None = None
         self._load_state()
         self._disabled_strategies.update(self.store.disabled_strategies())
         for name in config.enabled_strategies:
@@ -291,12 +295,18 @@ class Engine:
             notifier=notifier,
         )
         manager.on_fill_callback = engine.enqueue_fill
+        manager.bind_entry_admission(engine._accounting_entry_ready)
         engine._restore_positions()
         return engine
 
     def _restore_positions(self) -> None:
         """Crash recovery: adopt positions and orders that survived the restart."""
-        positions = self.store.open_positions()
+        with self.store.transaction():
+            checkpoint = self.store.kv_get("accounting_checkpoint_v1")
+            if (isinstance(checkpoint, dict)
+                    and checkpoint.get("positions") != self.store.accounting_position_state()):
+                raise ValueError("accounting checkpoint position state mismatch; recovery required")
+            positions = self.store.open_positions()
         for pos in positions:
             self.ledger.positions[(pos.symbol, pos.strategy)] = pos
         if positions:
@@ -305,8 +315,25 @@ class Engine:
                 len(positions),
                 ",".join(sorted({p.symbol for p in positions})),
             )
+        self._accounting_checkpoint = checkpoint
+        if checkpoint is not None:
+            names = {"cash", "realized_pnl", "fees_paid", "tax_reserve", "tds_paid", "gross_sales"}
+            if (not isinstance(checkpoint, dict) or set(checkpoint) != {"version", "revision", "quote", "totals", "positions"}
+                    or type(checkpoint["version"]) is not int or checkpoint["version"] != 2
+                    or type(checkpoint["revision"]) is not int
+                    or checkpoint["revision"] < 1 or checkpoint["quote"] != self.ledger.quote_currency
+                    or not isinstance(checkpoint["totals"], dict) or set(checkpoint["totals"]) != names):
+                raise ValueError("invalid durable accounting checkpoint; recovery required")
+            if any(not isinstance(value, str) or len(value) > 200 for value in checkpoint["totals"].values()):
+                raise ValueError("invalid durable accounting totals; recovery required")
+            totals = {name: Decimal(value) for name, value in checkpoint["totals"].items()}
+            if (any(not value.is_finite() for value in totals.values())
+                    or any(totals[name] < ZERO for name in ("fees_paid", "tax_reserve", "tds_paid", "gross_sales"))):
+                raise ValueError("nonfinite durable accounting checkpoint; recovery required")
+            for name, value in totals.items():
+                setattr(self.ledger, name, value)
         cash = self.store.last_equity()
-        if cash is not None and not positions:
+        if checkpoint is None and cash is not None and not positions:
             # continue from the stored cash balance rather than resetting to capital
             self.ledger.cash = cash
         adopt = getattr(self.adapter, "adopt_positions", None)
@@ -316,6 +343,7 @@ class Engine:
             adopt(positions, self.ledger.cash)
 
     def _load_state(self) -> None:
+        self._cooldowns = self.store.loss_cooldowns(now=self.clock.now())
         day_start = self.store.kv_get("day_start_equity")
         if day_start is None:
             self.store.kv_set("day_start_equity", to_str(self.starting_capital, 8))
@@ -584,6 +612,33 @@ class Engine:
                 self.killswitch.latch_local_entry_hold()
         return multiplier
 
+    def _accounting_entry_ready(self, signal: Signal | OrderRequest) -> bool:
+        """Local accounting admission, not authoritative venue reconciliation."""
+        signal_id = signal.id if isinstance(signal, Signal) else signal.signal_id
+        try:
+            with self.store.transaction():
+                checkpoint = self.store.kv_get("accounting_checkpoint_v1")
+                if checkpoint != self._accounting_checkpoint:
+                    raise ValueError("accounting checkpoint changed before entry")
+                if checkpoint is not None and checkpoint["positions"] != self.store.accounting_position_state():
+                    raise ValueError("persisted position economics changed before entry")
+                self._require_checkpoint_memory()
+                now = self.clock.now()
+                active = {symbol: until for symbol, until in self._cooldowns.items() if until > now}
+                if active != self.store.loss_cooldowns(now=now):
+                    raise ValueError("loss cooldown state changed before entry")
+        except Exception as exc:  # noqa: BLE001 - never submit with uncertain accounting
+            self.killswitch.latch_local_entry_hold()
+            with contextlib.suppress(BaseException):
+                self.killswitch.latch_execution_observation_fault("accounting-entry")
+            self.stats.vetoes += 1
+            with contextlib.suppress(BaseException):
+                self.store.save_verdict(signal_id, self._veto("accounting_integrity", "local accounting state changed or unavailable"))
+                self._log("accounting_entry_refused", {"signal_id": signal_id,
+                          "error_type": type(exc).__name__, "recovery_required": True}, level="CRIT", actor="risk")
+            return False
+        return True
+
     async def _try_enter(self, signal: Signal, ctx: StrategyContext) -> None:
         # market-hours gate (§18.8): an entry outside the venue's session is not a trade,
         # it is a rejection waiting to happen. Crypto is always open, so this is free.
@@ -601,12 +656,16 @@ class Engine:
             self.stats.vetoes += 1
             self.store.save_verdict(signal.id, self._veto("kill_switch", f"kill level {self.killswitch.level.value}"))
             return
+        if not self._accounting_entry_ready(signal):
+            return
         research_multiplier = D("1")
         if self._research_candidate_gate is not None:
             research_multiplier = await self._research_candidate_multiplier(signal, ctx.mark)
             if research_multiplier == 0:
                 self.stats.vetoes += 1
                 self.store.save_verdict(signal.id, self._veto("timemachine", "research check skipped candidate"))
+                return
+            if not self._accounting_entry_ready(signal):
                 return
         rules = self.adapter.get_market_rules(signal.symbol)
         try:
@@ -642,6 +701,8 @@ class Engine:
             self.store.save_verdict(signal.id, self._veto("slippage_budget", "no size fills inside the budget"))
             return
 
+        if not self._accounting_entry_ready(signal):
+            return
         plan = EntryPlan(
             symbol=signal.symbol,
             strategy=signal.strategy,
@@ -863,15 +924,135 @@ class Engine:
     # fills and position lifecycle
     # ------------------------------------------------------------------
     async def _on_fill(self, fill: Fill, *, pending_id: str) -> None:
+        try:
+            await self._apply_pending_fill(fill, pending_id=pending_id)
+        except BaseException as exc:  # noqa: BLE001 - any partial accounting requires recovery
+            self.killswitch.latch_local_entry_hold()
+            # Pending journal/claim remains authoritative across restart. Logging
+            # failure must not replace the original error or weaken the local hold.
+            with contextlib.suppress(BaseException):
+                self.killswitch.latch_execution_observation_fault(fill.order_id)
+            with contextlib.suppress(BaseException):
+                self._log("fill_application_failed", {"pending_id": pending_id,
+                          "order_id": fill.order_id, "error_type": type(exc).__name__,
+                          "recovery_required": True}, level="CRIT", actor="ledger")
+            raise
+
+    def _require_checkpoint_memory(self) -> None:
+        """Do not bless memory drift as new accounting on the next callback."""
+        checkpoint = self._accounting_checkpoint
+        if checkpoint is None:
+            return  # Legacy/unverified baseline is not reconstructed here.
+        for name, raw in checkpoint["totals"].items():
+            value = getattr(self.ledger, name)
+            if not isinstance(value, Decimal) or not value.is_finite() or value != Decimal(raw):
+                raise ValueError("in-memory accounting totals differ from checkpoint; recovery required")
+        positions: list[dict[str, Any]] = []
+        for key, pos in self.ledger.positions.items():
+            if key != (pos.symbol, pos.strategy) or type(pos.persisted_id) is not int or pos.persisted_id <= 0:
+                raise ValueError("in-memory position identity differs from checkpoint")
+            for name in ("qty", "avg_entry", "fees", "realized_pnl"):
+                value = getattr(pos, name)
+                if not isinstance(value, Decimal) or not value.is_finite():
+                    raise ValueError("invalid in-memory position economics")
+            positions.append({"id": pos.persisted_id, "symbol": pos.symbol, "strategy": pos.strategy,
+                              "opened_at": iso(pos.opened_at), "qty": to_str(pos.qty),
+                              "avg_entry": to_str(pos.avg_entry), "fees": to_str(pos.fees),
+                              "realized_pnl": to_str(pos.realized_pnl)})
+        positions.sort(key=lambda row: row["id"])
+        if positions != checkpoint["positions"]:
+            raise ValueError("in-memory position economics differ from checkpoint; recovery required")
+
+    async def _apply_pending_fill(self, fill: Fill, *, pending_id: str) -> None:
         self.stats.fills += 1
         try:
             self.slippage.observe(fill, book=self.market.book(fill.symbol))
             self._maybe_calibrate_slippage()
         except Exception as exc:  # noqa: BLE001 - measurement must never stop trading
             self._log("slippage_record_failed", {"error": str(exc)}, level="WARN", actor="execution")
+        saved_ledger = deepcopy(self.ledger)
+        original_positions = dict(self.ledger.positions)
+        saved_manager = (deepcopy(self.om.stats), dict(self.om.plans), dict(self.om.pending),
+                         dict(self.om._retained_plan_digests))
+        saved_cooldowns = dict(self._cooldowns)
+        saved_exiting = dict(self._exiting)
+        saved_stats = deepcopy(self.stats)
+        try:
+            with self.store.transaction():
+                if self.store.kv_get("accounting_checkpoint_v1") != self._accounting_checkpoint:
+                    raise ValueError("accounting checkpoint changed in another writer; recovery required")
+                if (self._accounting_checkpoint is not None
+                        and self._accounting_checkpoint["positions"] != self.store.accounting_position_state()):
+                    raise ValueError("accounting checkpoint position state changed; recovery required")
+                self._require_checkpoint_memory()
+                self._commit_fill_accounting(fill, pending_id=pending_id)
+                checkpoint = {
+                    "version": 2,
+                    "positions": self.store.accounting_position_state(),
+                    "revision": (self._accounting_checkpoint["revision"] if self._accounting_checkpoint else 0) + 1,
+                    "quote": self.ledger.quote_currency,
+                    "totals": {name: str(getattr(self.ledger, name)) for name in (
+                        "cash", "realized_pnl", "fees_paid", "tax_reserve", "tds_paid", "gross_sales")},
+                }
+                self.store.kv_set("accounting_checkpoint_v1", checkpoint)
+            self._accounting_checkpoint = checkpoint
+        except BaseException:
+            # Database rollback cannot roll back Python objects. Restore the
+            # prior ledger and original position object identities, then hold.
+            for key, original in original_positions.items():
+                saved = saved_ledger.positions[key]
+                for item in fields(original):
+                    setattr(original, item.name, getattr(saved, item.name))
+                saved_ledger.positions[key] = original
+            self.ledger.__dict__.update(saved_ledger.__dict__)
+            (self.om.stats, self.om.plans, self.om.pending,
+             self.om._retained_plan_digests) = saved_manager
+            self._cooldowns = saved_cooldowns
+            self._exiting = saved_exiting
+            self.stats = saved_stats
+            raise
+        # Never hold a SQLite write lock over a venue call. The pending/claimed
+        # callback stays durable until normal post-accounting protection finishes.
+        if fill.side is Side.BUY:
+            pos = self.ledger.get(fill.symbol, fill.strategy)
+            if pos is not None:
+                await self._ensure_protection(pos)
+        self.store.finish_accounted_fill(pending_id, fill)
+        self.unapplied_fills = max(self.unapplied_fills - 1, 0)
+
+    def _commit_fill_accounting(self, fill: Fill, *, pending_id: str) -> None:
+        """Synchronous local accounting only; caller owns transaction and rollback."""
+        self.om.require_fill_request(fill)
         key = (fill.symbol, fill.strategy)
         pos_before = self.ledger.get(fill.symbol, fill.strategy)
         qty_before = pos_before.qty if pos_before else ZERO
+        if fill.side is Side.SELL:
+            try:
+                binding = self.store.kv_get("exit_position:" + fill.order_id)
+                if binding is not None and (
+                    not isinstance(binding, dict)
+                    or set(binding) != {"position_id", "symbol", "strategy"}
+                    or type(binding.get("position_id")) is not int
+                    or binding["position_id"] <= 0
+                    or pos_before is None
+                    or binding["position_id"] != pos_before.persisted_id
+                    or binding["symbol"] != fill.symbol or binding["strategy"] != fill.strategy
+                ):
+                    raise ValueError("exit fill position binding mismatch")
+            except Exception:  # noqa: BLE001 - preserve unresolved fill, never guess its lifecycle
+                self.killswitch.latch_local_entry_hold()
+                raise
+        if pos_before is not None:
+            try:
+                self.store.require_open_position_identity(pos_before)
+            except Exception:  # noqa: BLE001 - uncertain identity must not mutate the ledger
+                self.killswitch.latch_local_entry_hold()
+                raise
+        try:
+            self.store.claim_pending_fill(pending_id, fill)
+        except Exception:  # noqa: BLE001 - never mutate accounting for an unverified callback
+            self.killswitch.latch_local_entry_hold()
+            raise
         order = self.om.adapter_orders().get(fill.order_id)
         if order is not None:
             self.store.upsert_order(order)
@@ -884,7 +1065,7 @@ class Engine:
                 self._log(
                     "ledger_error", {"error": str(exc), "fill": fill.to_dict()}, level="CRIT", actor="ledger"
                 )
-                return
+                raise
             pos = self.ledger.get(fill.symbol, fill.strategy)
             if pos is not None:
                 self.store.save_position(pos)
@@ -893,7 +1074,6 @@ class Engine:
                     pos.to_dict(fill.price) | {"order_id": fill.order_id},
                     actor="portfolio",
                 )
-                await self._ensure_protection(pos)
         else:
             try:
                 closed = self.ledger.on_fill(fill)
@@ -902,7 +1082,7 @@ class Engine:
                     "ledger_error", {"error": str(exc), "fill": fill.to_dict()}, level="CRIT", actor="ledger"
                 )
                 self._exiting.pop(key, None)
-                return
+                raise
             remaining = self.ledger.get(fill.symbol, fill.strategy)
             if remaining is not None:
                 if qty_before > 0 and remaining.qty < qty_before:
@@ -929,17 +1109,21 @@ class Engine:
                     self.killswitch.trigger(KillLevel.L1, trigger="position_close_persistence_failed",
                                             reason=f"could not persist close for {closed.strategy}", actor="risk")
                     raise
-                await self._on_trade_closed(closed)
+                self._record_trade_closed(closed)
             self._exiting.pop(key, None)
-        self.om.record_fill(fill, pending_id=pending_id)
-        self.unapplied_fills = max(self.unapplied_fills - 1, 0)
+        self.om.record_fill(fill, pending_id=pending_id, retain_pending=True)
 
     async def _on_trade_closed(self, trade: ClosedTrade) -> None:
+        self._record_trade_closed(trade)
+
+    def _record_trade_closed(self, trade: ClosedTrade) -> None:
         self.stats.trades_closed += 1
         self._log("trade_closed", trade.to_dict(), actor="portfolio")
         if trade.pnl < 0 and trade.reason in ("stop", "stop_gap", "flatten"):
-            self._cooldowns[trade.symbol] = self.clock.now() + timedelta(
-                minutes=self.cfg.risk.cooldown_minutes_after_stop
+            now = self.clock.now()
+            self._cooldowns = self.store.record_loss_cooldown(
+                trade.symbol, now=now,
+                until=now + timedelta(minutes=self.cfg.risk.cooldown_minutes_after_stop),
             )
             self._log(
                 "cooldown",
@@ -968,28 +1152,95 @@ class Engine:
         if self.adapter.mode is Mode.PAPER:
             return
         try:
+            self.store.require_open_position_identity(pos)
+        except Exception:  # noqa: BLE001 - stale objects must not place protection on a new lifecycle
+            self.killswitch.latch_local_entry_hold()
+            raise
+        if pos.stop_order_id:
+            # Never stack protection on an unreconciled existing venue order.
+            self.killswitch.latch_local_entry_hold()
+            self.store.latch_execution_observation_fault(pos.stop_order_id)
+            raise ValueError("existing protection requires reconciliation before replacement")
+        try:
+            rules = self.adapter.get_market_rules(pos.symbol)
+            if (not isinstance(rules.tick_size, Decimal) or not rules.tick_size.is_finite()
+                    or rules.tick_size <= ZERO or not isinstance(rules.lot_step, Decimal)
+                    or not rules.lot_step.is_finite() or rules.lot_step <= ZERO):
+                raise ValueError("invalid protective price/quantity grid")
+            if (round_qty(pos.qty, rules.lot_step) != pos.qty
+                    or not rules.min_qty <= pos.qty <= rules.max_qty):
+                from .execution.dust import plan_dust
+
+                self.store.kv_set(
+                    f"dust_recovery:position:{pos.persisted_id}",
+                    {"symbol": pos.symbol, "strategy": pos.strategy,
+                     "plan": plan_dust(pos.qty, rules)},
+                )
+                raise ValueError("full protective quantity cannot be represented on venue grid")
+            trigger = round_price(pos.effective_stop, rules.tick_size, "sell")
+            if trigger > pos.stop:
+                pos.stop = trigger
+                self.store.save_position(pos)
+            intent = self.store.next_exit_intent()
             request = OrderRequest(
+                tag=f"protection:{intent}",
                 symbol=pos.symbol,
                 side=Side.SELL,
                 qty=pos.qty,
                 type=OrderType.STOP_MARKET,
-                stop_price=pos.stop,
+                stop_price=trigger,
                 strategy=pos.strategy,
                 reduce_only=True,
                 reason="protective stop",
             )
-            order = await self.adapter.place_order(request)
-            pos.stop_order_id = order.client_order_id
-            self.store.upsert_order(order)
-            self.store.save_position(pos)
-        except Exception as exc:  # noqa: BLE001
-            self._log(
-                "protection_failed",
-                {"symbol": pos.symbol, "strategy": pos.strategy, "error": str(exc)},
-                level="CRIT",
-                actor="execution",
+            # Callback may happen within placement; bind before the network call.
+            assert pos.persisted_id is not None  # validated above
+            self.store.bind_exit_position(request.client_order_id, pos.persisted_id, pos.symbol, pos.strategy)
+            # Separate engine stage from the adapter's venue-response fence: retain
+            # through validated acknowledgement and saved local protection state.
+            protection_intent = self.store.claim_order_submission(
+                "engine:protective-stop", request.client_order_id,
+                request_snapshot={"position_id": pos.persisted_id, "symbol": pos.symbol,
+                                  "strategy": pos.strategy, "qty": str(request.qty),
+                                  "stop_price": str(request.stop_price)},
             )
-            await self._exit_position(pos, "protection_failed")
+            self.om.bind_request_context(request, mode=self.adapter.mode)
+            order = await self.adapter.place_order(request)
+            if (not isinstance(order, Order) or order.client_order_id != request.client_order_id
+                    or order.symbol != request.symbol or order.strategy != request.strategy
+                    or order.side is not Side.SELL or order.type is not OrderType.STOP_MARKET
+                    or order.reduce_only is not True or order.status is not OrderStatus.SUBMITTED
+                    or not isinstance(order.qty, Decimal) or not order.qty.is_finite() or order.qty != request.qty
+                    or not isinstance(order.stop_price, Decimal) or not order.stop_price.is_finite()
+                    or order.stop_price != request.stop_price
+                    or not isinstance(order.filled_qty, Decimal) or not order.filled_qty.is_finite()
+                    or order.filled_qty != ZERO):
+                raise ValueError("protective order acknowledgement unverified")
+            previous_stop_order_id = pos.stop_order_id
+            try:
+                with self.store.transaction():
+                    pos.stop_order_id = order.client_order_id
+                    self.store.upsert_order(order)
+                    self.store.save_position(pos)
+                    self.store.acknowledge_order_submission(protection_intent)
+            except BaseException:
+                pos.stop_order_id = previous_stop_order_id
+                raise
+        except BaseException as exc:  # includes task cancellation with unknown venue outcome
+            # Hold before fallible diagnostics. Cancellation is not proof that the
+            # venue rejected placement, and must never trigger a blind flatten.
+            self.killswitch.latch_local_entry_hold()
+            with contextlib.suppress(BaseException):
+                self.killswitch.latch_execution_observation_fault(
+                    request.client_order_id if "request" in locals() else "protection_intent_failed"
+                )
+            with contextlib.suppress(BaseException):
+                self._log(
+                    "protection_failed",
+                    {"symbol": pos.symbol, "strategy": pos.strategy, "error_type": type(exc).__name__},
+                    level="CRIT", actor="execution",
+                )
+            raise
 
     async def _manage_positions(self, symbol: str) -> None:
         price = self.market.price(symbol)
@@ -1011,8 +1262,11 @@ class Engine:
                 if trail > pos.effective_stop:
                     # Persist before changing the in-memory position; the DB ratchet and
                     # audit event commit together and cannot lose a concurrent tightening.
+                    if pos.persisted_id is None:
+                        self.killswitch.latch_local_entry_hold()
+                        raise ValueError("cannot trail a position without persisted identity")
                     pos.trailing_stop = self.store.tighten_trailing_stop(
-                        pos.symbol, pos.strategy, trail, ts=self.clock.now()
+                        pos.symbol, pos.strategy, trail, ts=self.clock.now(), position_id=pos.persisted_id
                     )
 
             stop = pos.effective_stop
@@ -1049,6 +1303,14 @@ class Engine:
         fraction: Decimal = Decimal("1"),
         price: Decimal | None = None,
     ) -> None:
+        if (not isinstance(fraction, Decimal) or not fraction.is_finite()
+                or not ZERO < fraction <= Decimal("1")):
+            raise ValueError("exit fraction must be a finite Decimal in (0, 1]")
+        try:
+            self.store.require_open_position_identity(pos)
+        except Exception:  # noqa: BLE001 - do not cancel protection/sell an uncertain lifecycle
+            self.killswitch.latch_local_entry_hold()
+            raise
         key = (pos.symbol, pos.strategy)
         now = self.clock.now()
         if self._exiting.get(key, now) > now:
@@ -1060,25 +1322,89 @@ class Engine:
         if qty <= 0:
             self._exiting.pop(key, None)
             return
+        cancellation: str | None = None
         if pos.stop_order_id:
-            await self.adapter.cancel_order(pos.stop_order_id, pos.symbol)
-            pos.stop_order_id = None
+            canceled_stop_order_id = pos.stop_order_id
+            try:
+                assert pos.persisted_id is not None
+                cancellation = self.store.begin_protective_cancellation(pos.stop_order_id, pos.persisted_id)
+                confirmed = await self.adapter.cancel_order(pos.stop_order_id, pos.symbol)
+                if confirmed is not True:
+                    raise ValueError("protective cancellation unconfirmed; refusing exit sell")
+                # Cancellation can deliver final fills; do not submit using a stale
+                # pre-cancel lifecycle or quantity after those callbacks.
+                self.store.require_open_position_identity(pos)
+                if self.ledger.get(pos.symbol, pos.strategy) is not pos:
+                    raise ValueError("position changed during protective cancellation")
+                try:
+                    with self.store.transaction():
+                        pos.stop_order_id = None
+                        self.store.save_position(pos)
+                except BaseException:
+                    pos.stop_order_id = canceled_stop_order_id
+                    raise
+                qty = pos.qty if fraction >= 1 else round_qty(
+                    pos.qty * fraction, self.adapter.get_market_rules(pos.symbol).lot_step
+                )
+                if qty <= 0:
+                    raise ValueError("no remaining quantity after protective cancellation")
+            except BaseException:
+                self.killswitch.latch_local_entry_hold()
+                self._exiting.pop(key, None)
+                # Cancellation is not proof of venue absence. Diagnostics cannot
+                # replace task/system interruption or the original failure.
+                with contextlib.suppress(BaseException):
+                    self.killswitch.latch_execution_observation_fault(canceled_stop_order_id)
+                raise
         label = reason if fraction >= 1 else f"partial ({reason})"
-        order = await self.om.submit_exit(
-            symbol=pos.symbol,
-            qty=qty,
-            strategy=pos.strategy,
-            reason=label,
-            order_type=OrderType.MARKET,
-        )
-        self.stats.orders += 1
-        if order is None:
+        try:
+            order = await self.om.submit_exit(
+                symbol=pos.symbol,
+                qty=qty,
+                strategy=pos.strategy,
+                reason=label,
+                order_type=OrderType.MARKET,
+                position_id=pos.persisted_id,
+            )
+            self.stats.orders += 1
+            if order is None:
+                self._exiting.pop(key, None)
+                if cancellation is not None:
+                    self.killswitch.latch_local_entry_hold()
+                return
+            if cancellation is not None:
+                if (not isinstance(order, Order) or not order.client_order_id
+                        or order.symbol != pos.symbol or order.strategy != pos.strategy
+                        or order.side is not Side.SELL or order.type is not OrderType.MARKET
+                        or order.reduce_only is not True
+                        or not isinstance(order.status, OrderStatus)
+                        or order.status not in (OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED, OrderStatus.FILLED)
+                        or not isinstance(order.qty, Decimal) or not order.qty.is_finite()
+                        or order.qty <= ZERO
+                        or order.qty != round_qty(qty, self.adapter.get_market_rules(pos.symbol).lot_step)
+                        or not isinstance(order.filled_qty, Decimal) or not order.filled_qty.is_finite()
+                        or not ZERO <= order.filled_qty <= order.qty
+                        or (order.status is OrderStatus.FILLED and order.filled_qty != order.qty)
+                        or (order.status is OrderStatus.SUBMITTED and order.filled_qty != ZERO)
+                        or (order.status is OrderStatus.PARTIALLY_FILLED
+                            and not ZERO < order.filled_qty < order.qty)):
+                    raise ValueError("invalid replacement exit order acknowledgement")
+                binding = self.store.kv_get("exit_position:" + order.client_order_id)
+                if binding != {"position_id": pos.persisted_id, "symbol": pos.symbol, "strategy": pos.strategy}:
+                    raise ValueError("replacement exit order binding mismatch")
+                self.store.complete_protective_cancellation(cancellation)
+        except BaseException:
             self._exiting.pop(key, None)
-            return
+            if cancellation is not None:
+                self.killswitch.latch_local_entry_hold()
+                with contextlib.suppress(BaseException):
+                    self.killswitch.latch_execution_observation_fault(canceled_stop_order_id)
+            raise
         self._exit_attempts[key] = self.clock.now()
         self._log(
             "exit_submitted",
             {
+                "position_id": pos.persisted_id,
                 "symbol": pos.symbol,
                 "strategy": pos.strategy,
                 "qty": to_str(qty, 8),

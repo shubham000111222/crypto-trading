@@ -89,3 +89,34 @@ def test_tightened_base_stop_cannot_be_lowered():
     assert store.open_positions()[0].stop == Decimal("95")
     assert store.count_events("autonomy_refused") == 1
     store.close()
+
+
+def test_bound_stop_update_refuses_replacement_lifecycle_without_mutation():
+    store = Store(':memory:')
+    try:
+        old = position()
+        store.save_position(old)
+        store.close_position(old, Decimal('100'), 'test', closed_at=NOW)
+        replacement = position()
+        store.save_position(replacement)
+        before = store.open_positions()[0]
+        with pytest.raises(ValueError, match='identity'):
+            store.tighten_trailing_stop('BTC/USDT', 'S1', Decimal('95'), position_id=old.persisted_id)
+        assert store.open_positions()[0] == before
+        assert store.count_events('trailing_stop_tightened') == 0
+        store.tighten_trailing_stop('BTC/USDT', 'S1', Decimal('95'), position_id=replacement.persisted_id)
+        assert store.events(kinds=['trailing_stop_tightened'])[0]['payload']['position_id'] == replacement.persisted_id
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize('identifier', [True, 0, -1, '1', 1.5])
+def test_invalid_stop_position_identity_refused(identifier):
+    store = Store(':memory:')
+    try:
+        store.save_position(position())
+        with pytest.raises(ValueError, match='identity'):
+            store.tighten_trailing_stop('BTC/USDT', 'S1', Decimal('95'), position_id=identifier)
+        assert store.open_positions()[0].effective_stop == Decimal('90')
+    finally:
+        store.close()

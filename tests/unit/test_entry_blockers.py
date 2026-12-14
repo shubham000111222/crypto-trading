@@ -48,3 +48,39 @@ def test_failed_blocker_read_is_not_reported_safe(monkeypatch):
             switch.entry_blockers()
     finally:
         store.close()
+
+
+def test_cancellation_journal_survives_restart_and_completion_is_attempt_scoped(tmp_path):
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    first = store.begin_protective_cancellation('stop-a', 1)
+    second = store.begin_protective_cancellation('stop-b', 2)
+    store.close()
+    store = Store(path)
+    try:
+        switch = KillSwitch(store, kill_file=None, mode=Mode.PAPER)
+        assert not switch.can_open_entries()
+        assert 'pending_cancellation' in switch.entry_blockers()
+        store.complete_protective_cancellation(first)
+        assert not switch.can_open_entries()
+        assert store.execution_recovery_status()['pending_cancellations'] == 1
+        with pytest.raises(ValueError, match='missing'):
+            store.complete_protective_cancellation(first)
+        store.complete_protective_cancellation(second)
+        assert not store.has_pending_cancellation()
+    finally:
+        store.close()
+
+
+def test_orphan_processing_claim_blocks_fresh_switch(tmp_path):
+    path = tmp_path / 'state.db'
+    store = Store(path)
+    store.kv_set('fill_processing:' + 'b' * 32, 'unverified outcome')
+    store.close()
+    store = Store(path)
+    try:
+        switch = KillSwitch(store, kill_file=None, mode=Mode.PAPER)
+        assert not switch.can_open_entries()
+        assert 'pending_fill' in switch.entry_blockers()
+    finally:
+        store.close()

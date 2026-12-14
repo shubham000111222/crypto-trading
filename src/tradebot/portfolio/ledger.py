@@ -7,7 +7,7 @@ two; they must never silently diverge.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -124,10 +124,45 @@ class Ledger:
     # --- fills ------------------------------------------------------------
     def on_fill(self, fill: Fill, plan: EntryPlan | None = None, mark_price: Decimal | None = None) -> ClosedTrade | None:
         """Apply a fill. Returns a ClosedTrade when the fill closes a position."""
-        if fill.side is Side.BUY:
-            self._apply_buy(fill, plan)
-            return None
-        return self._apply_sell(fill, mark_price)
+        if (not isinstance(fill, Fill) or not isinstance(fill.side, Side)
+                or not isinstance(fill.order_id, str) or not fill.order_id
+                or not isinstance(fill.symbol, str) or not fill.symbol
+                or not isinstance(fill.strategy, str) or not fill.strategy
+                or not isinstance(fill.ts, datetime) or fill.ts.tzinfo is None or fill.ts.utcoffset() is None
+                or any(not isinstance(v, Decimal) or not v.is_finite() or v <= ZERO
+                       for v in (fill.price, fill.qty))
+                or not isinstance(fill.fee, Decimal) or not fill.fee.is_finite() or fill.fee < ZERO):
+            raise ValueError("invalid ledger fill identity, timestamp or monetary values")
+        key = (fill.symbol, fill.strategy)
+        original = self.positions.get(key)
+        saved_position = replace(original) if original is not None else None
+        totals = (self.cash, self.fees_paid, self.gross_sales, self.tds_paid, self.realized_pnl)
+        closed_count = len(self.closed_trades)
+        try:
+            result = None
+            if fill.side is Side.BUY:
+                self._apply_buy(fill, plan)
+            else:
+                result = self._apply_sell(fill, mark_price)
+            values = [self.cash, self.fees_paid, self.gross_sales, self.tds_paid, self.realized_pnl]
+            affected = self.positions.get(key) or original
+            if affected is not None:
+                values.extend(value for item in fields(affected)
+                              if isinstance(value := getattr(affected, item.name), Decimal))
+            if any(not value.is_finite() for value in values):
+                raise ValueError("nonfinite derived ledger state")
+            return result
+        except Exception:
+            self.cash, self.fees_paid, self.gross_sales, self.tds_paid, self.realized_pnl = totals
+            del self.closed_trades[closed_count:]
+            if original is None:
+                self.positions.pop(key, None)
+            else:
+                assert saved_position is not None
+                for item in fields(original):
+                    setattr(original, item.name, getattr(saved_position, item.name))
+                self.positions[key] = original
+            raise
 
     def _apply_buy(self, fill: Fill, plan: EntryPlan | None) -> None:
         key = (fill.symbol, fill.strategy)
@@ -135,6 +170,13 @@ class Ledger:
         if pos is None and plan is None:
             # validate before touching cash: a half-applied fill corrupts the ledger
             raise ValueError(f"entry fill for {fill.symbol}/{fill.strategy} without an EntryPlan")
+        if pos is None and (not isinstance(plan, EntryPlan) or plan.symbol != fill.symbol or plan.strategy != fill.strategy
+                    or any(not isinstance(v, Decimal) or not v.is_finite() or v <= ZERO
+                           for v in (plan.stop, plan.target))
+                    or plan.stop >= plan.target
+                    or not isinstance(plan.atr, Decimal) or not plan.atr.is_finite() or plan.atr < ZERO
+                    or type(plan.bars_held) is not int or plan.bars_held < 0):
+            raise ValueError("invalid ledger entry plan")
         notional = fill.price * fill.qty
         self.cash -= notional + fill.fee
         self.fees_paid += fill.fee
