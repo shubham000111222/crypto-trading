@@ -242,3 +242,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Before normal fill accounting, compare in-memory monetary totals and serialized position economics/identities against the current checkpoint; refuse drift without blessing a new checkpoint.
 
 - [x] Normal engine entry admission checks local checkpoint/persisted economics/memory/active cooldown consistency before risk, after awaited research and before manager submission; uncertainty holds before diagnostics.
+
+- [x] Engine-built manager binds a one-time synchronous accounting admission callback and rechecks immediately before every non-reduce-only placement attempt after waits/retry gaps; failed/replaced/non-explicit approval holds. Standalone/direct adapter authority remains open.

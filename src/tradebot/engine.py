@@ -295,6 +295,7 @@ class Engine:
             notifier=notifier,
         )
         manager.on_fill_callback = engine.enqueue_fill
+        manager.bind_entry_admission(engine._accounting_entry_ready)
         engine._restore_positions()
         return engine
 
@@ -611,8 +612,9 @@ class Engine:
                 self.killswitch.latch_local_entry_hold()
         return multiplier
 
-    def _accounting_entry_ready(self, signal: Signal) -> bool:
+    def _accounting_entry_ready(self, signal: Signal | OrderRequest) -> bool:
         """Local accounting admission, not authoritative venue reconciliation."""
+        signal_id = signal.id if isinstance(signal, Signal) else signal.signal_id
         try:
             with self.store.transaction():
                 checkpoint = self.store.kv_get("accounting_checkpoint_v1")
@@ -631,8 +633,8 @@ class Engine:
                 self.killswitch.latch_execution_observation_fault("accounting-entry")
             self.stats.vetoes += 1
             with contextlib.suppress(BaseException):
-                self.store.save_verdict(signal.id, self._veto("accounting_integrity", "local accounting state changed or unavailable"))
-                self._log("accounting_entry_refused", {"signal_id": signal.id,
+                self.store.save_verdict(signal_id, self._veto("accounting_integrity", "local accounting state changed or unavailable"))
+                self._log("accounting_entry_refused", {"signal_id": signal_id,
                           "error_type": type(exc).__name__, "recovery_required": True}, level="CRIT", actor="risk")
             return False
         return True

@@ -11,6 +11,9 @@ Rules enforced here (section 6):
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -112,8 +115,40 @@ class OrderManager:
         self.bucket = TokenBucket(rate=10, period=1.0, now_fn=now_fn)
         self._retry_rng_backoff = self.exec_cfg.retry_backoff_seconds
         self.plans: dict[str, Any] = {}
+        self._entry_admission: Callable[[OrderRequest], bool] | None = None
+        self._bound_entry_admission: Callable[[OrderRequest], bool] | None = None
         if hasattr(adapter, "on_fill"):
             adapter.on_fill = self._handle_adapter_fill
+
+    def bind_entry_admission(self, check: Callable[[OrderRequest], bool]) -> None:
+        """One-time engine binding; direct standalone managers have no such proof."""
+        if self._bound_entry_admission is not None or not callable(check):
+            raise ValueError("entry admission must be callable and bound only once")
+        self._entry_admission = self._bound_entry_admission = check
+
+    def _entry_accounting_ready(self, request: OrderRequest) -> bool:
+        if self._bound_entry_admission is None:
+            return True  # Standalone legacy manager, not independent accounting authority.
+        try:
+            if self._entry_admission is not self._bound_entry_admission:
+                raise ValueError("entry admission binding changed")
+            result = self._bound_entry_admission(request)
+            if inspect.iscoroutine(result):
+                result.close()
+            if result is not True:
+                raise ValueError("entry accounting admission did not synchronously approve")
+        except BaseException as exc:
+            self._initial_killswitch.latch_local_entry_hold()
+            with suppress(BaseException):
+                self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+            with suppress(BaseException):
+                self.store.log_event("accounting_submission_refused", {
+                    "client_order_id": request.client_order_id, "error_type": type(exc).__name__,
+                    "recovery_required": True}, level="CRIT", actor="execution", ts=self.clock.now())
+            if not isinstance(exc, Exception):
+                raise
+            return False
+        return True
 
     # --- counters for the risk engine ------------------------------------
     @property
@@ -309,6 +344,8 @@ class OrderManager:
                     actor="execution",
                     ts=self.clock.now(),
                 )
+                return None
+            if not request.reduce_only and not self._entry_accounting_ready(request):
                 return None
             attempt += 1
             try:

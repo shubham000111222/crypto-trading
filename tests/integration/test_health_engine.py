@@ -1404,3 +1404,69 @@ async def test_entry_integrity_local_hold_survives_failed_diagnostics(engine, mo
     monkeypatch.setattr(engine.store, 'save_verdict', fail)
     assert engine._accounting_entry_ready(signal) is False
     assert not engine.killswitch.can_open_entries()
+
+
+async def test_manager_rechecks_engine_accounting_after_rate_limit_wait(engine, monkeypatch):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, OrderRequest, OrderType, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    buy = Fill(order_id='manager-check-buy', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+               price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    engine.om.plans[buy.order_id] = EntryPlan(symbol=buy.symbol, strategy=buy.strategy,
+                                             stop=Decimal('90'), target=Decimal('120'))
+    await engine._on_fill(buy, pending_id=engine.store.journal_pending_fill(buy))
+    checkpoint = engine.store.kv_get('accounting_checkpoint_v1')
+    monkeypatch.setattr(engine.om.bucket, 'try_acquire', lambda: False)
+    monkeypatch.setattr(engine.om.bucket, 'time_until', lambda: .1)
+
+    async def wait(seconds):
+        engine.ledger.cash += 1
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail('drift during manager wait reached adapter submission')
+
+    monkeypatch.setattr(engine.clock, 'sleep', wait)
+    monkeypatch.setattr(engine.adapter, 'place_order', forbidden)
+    request = OrderRequest(symbol='ETH/USDT', side=Side.BUY, type=OrderType.MARKET,
+                            qty=Decimal('.1'), client_order_id='manager-drift', strategy='S1')
+    assert await engine.om._place(request) is None
+    assert engine.store.kv_get('accounting_checkpoint_v1') == checkpoint
+    assert engine.store.has_execution_observation_fault()
+    assert not engine.killswitch.can_open_entries()
+
+
+@pytest.mark.parametrize('failure', ['false', 'integer', 'error', 'async', 'replaced'])
+async def test_bound_manager_admission_must_remain_synchronous_and_explicit(engine, failure):
+    from decimal import Decimal
+
+    from tradebot.core.models import OrderRequest, OrderType, Side
+    from tradebot.execution.order_manager import OrderManager
+
+    manager = OrderManager(engine.cfg, engine.adapter, engine.store, engine.killswitch, engine.clock)
+
+    async def asynchronous(request):
+        return True
+
+    def check(request):
+        if failure == 'false':
+            return False
+        if failure == 'integer':
+            return 1
+        if failure == 'error':
+            raise ValueError('integrity unknown')
+        if failure == 'async':
+            return asynchronous(request)
+        return True
+
+    manager.bind_entry_admission(check)
+    with pytest.raises(ValueError, match='only once'):
+        manager.bind_entry_admission(check)
+    if failure == 'replaced':
+        manager._entry_admission = None
+    request = OrderRequest(symbol='ETH/USDT', side=Side.BUY, type=OrderType.MARKET,
+                            qty=Decimal('.1'), client_order_id='manager-admission', strategy='S1')
+    assert manager._entry_accounting_ready(request) is False
+    assert not engine.killswitch.can_open_entries()
+    assert engine.store.has_execution_observation_fault()
