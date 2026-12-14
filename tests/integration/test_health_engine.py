@@ -1177,3 +1177,86 @@ asyncio.run(main())
     with store.transaction() as conn:
         assert conn.execute("SELECT COUNT(*) FROM kv WHERE key LIKE 'fill_accounted:%'").fetchone()[0] == int(committed)
     store.close()
+
+
+@pytest.mark.parametrize('fault', ['missing', 'extra', 'row-qty', 'payload-qty', 'both-qty', 'identity', 'fees'])
+async def test_checkpoint_position_binding_refuses_restore_and_next_fill(engine, fault):
+    import json
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Position, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    buy = Fill(order_id='bound-buy', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+               price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    engine.om.plans[buy.order_id] = EntryPlan(symbol=buy.symbol, strategy=buy.strategy,
+                                             stop=Decimal('90'), target=Decimal('120'))
+    await engine._on_fill(buy, pending_id=engine.store.journal_pending_fill(buy))
+    checkpoint = engine.store.kv_get('accounting_checkpoint_v1')
+    assert checkpoint['version'] == 2
+    assert len(checkpoint['positions']) == 1
+    if fault == 'extra':
+        engine.store.save_position(Position(symbol='ETH/USDT', strategy='other', qty=Decimal('1'),
+            avg_entry=Decimal('100'), stop=Decimal('90'), target=Decimal('120'),
+            initial_stop=Decimal('90'), opened_at=START))
+    else:
+        with engine.store.transaction() as conn:
+            row = conn.execute('SELECT id,payload FROM positions WHERE closed_at IS NULL').fetchone()
+            payload = json.loads(row['payload'])
+            if fault == 'missing':
+                conn.execute('DELETE FROM positions')
+            elif fault == 'row-qty':
+                conn.execute("UPDATE positions SET qty='2.00000000'")
+            elif fault == 'identity':
+                conn.execute('UPDATE positions SET id=id+100')
+            else:
+                key = 'fees' if fault == 'fees' else 'qty'
+                payload[key] = '2.00000000'
+                conn.execute('UPDATE positions SET payload=?', (json.dumps(payload),))
+                if fault in ('both-qty', 'fees'):
+                    conn.execute(f'UPDATE positions SET {key}=?', ('2.00000000',))
+    with pytest.raises(ValueError, match='accounting|position'):
+        engine._restore_positions()
+    # An already-running engine must not bless altered state on its next commit.
+    sell = Fill(order_id='refused-sell', symbol=buy.symbol, strategy=buy.strategy, side=Side.SELL,
+                price=Decimal('110'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    with pytest.raises(ValueError, match='accounting|position'):
+        await engine._on_fill(sell, pending_id=engine.store.journal_pending_fill(sell))
+    assert len(engine.store.fills()) == 1
+    assert engine.store.kv_get('accounting_checkpoint_v1') == checkpoint
+    assert not engine.killswitch.can_open_entries()
+
+
+async def test_checkpoint_allows_stop_ratchet_without_rewriting_accounting(engine):
+    from decimal import Decimal
+
+    from tradebot.core.models import Fill, Side
+    from tradebot.portfolio.ledger import EntryPlan
+
+    buy = Fill(order_id='ratchet-buy', symbol='BTC/USDT', strategy='S1', side=Side.BUY,
+               price=Decimal('100'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    engine.om.plans[buy.order_id] = EntryPlan(symbol=buy.symbol, strategy=buy.strategy,
+                                             stop=Decimal('90'), target=Decimal('120'))
+    await engine._on_fill(buy, pending_id=engine.store.journal_pending_fill(buy))
+    pos = engine.ledger.get(buy.symbol, buy.strategy)
+    checkpoint = engine.store.kv_get('accounting_checkpoint_v1')
+    pos.stop = Decimal('95')
+    pos.stop_order_id = 'updated-protection'
+    pos.bars_held += 1
+    engine.store.save_position(pos)
+    engine._restore_positions()
+    assert engine.store.accounting_position_state() == checkpoint['positions']
+    assert engine.ledger.get(buy.symbol, buy.strategy).stop == 95
+    sell = Fill(order_id='ratchet-sell', symbol=buy.symbol, strategy=buy.strategy, side=Side.SELL,
+                price=Decimal('110'), qty=Decimal('1'), fee=Decimal('1'), ts=START)
+    await engine._on_fill(sell, pending_id=engine.store.journal_pending_fill(sell))
+    assert engine.store.kv_get('accounting_checkpoint_v1')['positions'] == []
+    assert engine.store.kv_get('accounting_checkpoint_v1')['revision'] == 2
+
+
+async def test_unbound_old_checkpoint_requires_explicit_recovery_not_silent_adoption(engine):
+    engine.store.kv_set('accounting_checkpoint_v1', {'version': 1, 'revision': 1, 'quote': 'USDT',
+        'totals': {'cash': '1000', 'fees_paid': '0', 'realized_pnl': '0', 'tax_reserve': '0',
+                   'tds_paid': '0', 'gross_sales': '0'}})
+    with pytest.raises(ValueError, match='position state mismatch'):
+        engine._restore_positions()

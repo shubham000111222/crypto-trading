@@ -300,7 +300,12 @@ class Engine:
 
     def _restore_positions(self) -> None:
         """Crash recovery: adopt positions and orders that survived the restart."""
-        positions = self.store.open_positions()
+        with self.store.transaction():
+            checkpoint = self.store.kv_get("accounting_checkpoint_v1")
+            if (isinstance(checkpoint, dict)
+                    and checkpoint.get("positions") != self.store.accounting_position_state()):
+                raise ValueError("accounting checkpoint position state mismatch; recovery required")
+            positions = self.store.open_positions()
         for pos in positions:
             self.ledger.positions[(pos.symbol, pos.strategy)] = pos
         if positions:
@@ -309,12 +314,12 @@ class Engine:
                 len(positions),
                 ",".join(sorted({p.symbol for p in positions})),
             )
-        checkpoint = self.store.kv_get("accounting_checkpoint_v1")
         self._accounting_checkpoint = checkpoint
         if checkpoint is not None:
             names = {"cash", "realized_pnl", "fees_paid", "tax_reserve", "tds_paid", "gross_sales"}
-            if (not isinstance(checkpoint, dict) or set(checkpoint) != {"version", "revision", "quote", "totals"}
-                    or checkpoint["version"] != 1 or type(checkpoint["revision"]) is not int
+            if (not isinstance(checkpoint, dict) or set(checkpoint) != {"version", "revision", "quote", "totals", "positions"}
+                    or type(checkpoint["version"]) is not int or checkpoint["version"] != 2
+                    or type(checkpoint["revision"]) is not int
                     or checkpoint["revision"] < 1 or checkpoint["quote"] != self.ledger.quote_currency
                     or not isinstance(checkpoint["totals"], dict) or set(checkpoint["totals"]) != names):
                 raise ValueError("invalid durable accounting checkpoint; recovery required")
@@ -915,9 +920,13 @@ class Engine:
             with self.store.transaction():
                 if self.store.kv_get("accounting_checkpoint_v1") != self._accounting_checkpoint:
                     raise ValueError("accounting checkpoint changed in another writer; recovery required")
+                if (self._accounting_checkpoint is not None
+                        and self._accounting_checkpoint["positions"] != self.store.accounting_position_state()):
+                    raise ValueError("accounting checkpoint position state changed; recovery required")
                 self._commit_fill_accounting(fill, pending_id=pending_id)
                 checkpoint = {
-                    "version": 1,
+                    "version": 2,
+                    "positions": self.store.accounting_position_state(),
                     "revision": (self._accounting_checkpoint["revision"] if self._accounting_checkpoint else 0) + 1,
                     "quote": self.ledger.quote_currency,
                     "totals": {name: str(getattr(self.ledger, name)) for name in (

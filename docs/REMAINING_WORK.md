@@ -230,3 +230,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Bounded read-only journal-replay rebuilds relative asset movements from validated payloads, checks saved vectors and emits a scope-bound local digest; no live application/release.
 
 - [x] Optional journal replay cross-check verifies retained order payloads/trade index and shadow journal identity sets/attribution within one bounded read-only snapshot.
+
+- [x] Position-bound accounting checkpoint version2 validates exact persisted open economic/lifecycle rows at restart and before normal fill commits; row/payload conflicts refuse. Unbound version1 checkpoints require explicit recovery, not automatic adoption.

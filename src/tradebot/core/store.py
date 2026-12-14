@@ -1427,6 +1427,39 @@ class Store:
                 halve_at=halve_at, pause_at=pause_at, pause_hours=pause_hours,
             )
 
+    def accounting_position_state(self) -> list[dict[str, Any]]:
+        """Bounded local economic/lifecycle state; excludes moving protection fields.
+
+        Caller owns the transaction when combining this with an accounting checkpoint.
+        Row columns and payload must agree before either representation is trusted.
+        """
+        with self._lock:
+            budget = self._conn.execute(
+                "SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))),0) "
+                "FROM positions WHERE closed_at IS NULL"
+            ).fetchone()
+            if budget[0] > 10000 or budget[1] > 16 * 1024 * 1024:
+                raise ValueError("accounting position state exceeds validation budget")
+            rows = self._conn.execute(
+                "SELECT * FROM positions WHERE closed_at IS NULL ORDER BY id"
+            ).fetchall()
+            result = []
+            keys = ("symbol", "strategy", "opened_at", "qty", "avg_entry", "fees", "realized_pnl")
+            for row in rows:
+                payload = json.loads(row["payload"])
+                if not isinstance(payload, dict) or any(payload.get(key) != row[key] for key in keys):
+                    raise ValueError("accounting position columns and payload disagree")
+                for key in ("qty", "avg_entry", "fees", "realized_pnl"):
+                    raw = row[key]
+                    if not isinstance(raw, str) or len(raw) > 200:
+                        raise ValueError("invalid persisted accounting amount")
+                    value = D(raw)
+                    if (not value.is_finite() or key in ("qty", "avg_entry") and value <= ZERO
+                            or key == "fees" and value < ZERO):
+                        raise ValueError("invalid persisted accounting amount")
+                result.append({"id": row["id"], **{key: row[key] for key in keys}})
+            return result
+
     def open_positions(self) -> list[Position]:
         rows = self._query("SELECT * FROM positions WHERE closed_at IS NULL ORDER BY opened_at")
         return [_position_from_row(r) for r in rows]

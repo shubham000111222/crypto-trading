@@ -1,6 +1,6 @@
 # Repository-wide audit — 2026-11-02
 
-> **Post-audit implementation update:** normal engine local accounting has since gained a shared SQLite transaction, local applied receipt, revisioned cash/totals checkpoint, memory rollback and post-commit protection hold. Latest suite: **2116 passed, 2 skipped**. The inventory below describes audited revision4b52f0c; its observation about the old separate accounting writes is historical. This narrows Phase D's local accounting gap but does not complete venue-ID deduplication, authoritative fees/baselines/history, full risk rebuild or verified recovery. See the latest RESULTS.md and EXECUTION_RECOVERY.md sections.
+> **Post-audit implementation update:** normal engine local accounting has since gained a shared SQLite transaction, local applied receipt, revisioned cash/totals checkpoint, memory rollback and post-commit protection hold. Latest suite: **2125 passed, 2 skipped**. The inventory below describes audited revision4b52f0c; its observation about the old separate accounting writes is historical. This narrows Phase D's local accounting gap but does not complete venue-ID deduplication, authoritative fees/baselines/history, full risk rebuild or verified recovery. See the latest RESULTS.md and EXECUTION_RECOVERY.md sections.
 
 ## Verdict
 
@@ -112,3 +112,5 @@ Current AI research modules, loss-streak pauses and tax reserves do **not** cons
 Continue with the read-only **paper/synthetic dashboard at realtime 1×** and offline research/tests. No live activation, hold removal, credential changes, exchange writes or preview restart was performed for this audit. Local HTTP was checked; proxy/browser/HTTPS authentication was not certified.
 
 **Bottom line:** the engine/research/safety-observation foundations are built and broadly tested. The largest unfinished work is authoritative integration—not another observation parser check—and the complete E–I/§20 acceptance scope remains substantial. See [REMAINING_WORK.md](REMAINING_WORK.md) for individually tracked tasks and [GO_NO_GO.md](GO_NO_GO.md) for deployment acceptance. Do not merge PR #9 as full-project completion on the strength of passing local tests.
+
+Post-audit continuation: version2 accounting checkpoints now bind persisted open-position economic/lifecycle rows and refuse missing/extra/changed state before restart adoption or subsequent fill commits. This is local consistency only, not independent venue/baseline authority.
