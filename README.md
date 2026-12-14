@@ -62,6 +62,8 @@ self-sustaining sections (§20–21) have their own status sheet:
 
 ![dashboard](docs/img/dashboard.png)
 
+*Paper/synthetic dashboard during warm-up; the empty trade history is intentional, not a performance result.*
+
 ## Quick start (no keys, no network, no real money)
 
 ```bash
