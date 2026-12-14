@@ -256,3 +256,5 @@ Implemented Binance spot submission-time market/stop-market notional/optional ma
 - [x] Manager submission boundary contains task/system/unhandled failures with original-guard hold before best-effort diagnostics; original exceptions propagate and reservations remain intact.
 
 - [x] Retain immutable validated typed entry-plan/request context before manager adapter submission when a plan is supplied, with bounded read-only retrieval/digest and conflict refusal; no automatic plan adoption or fill replay.
+
+- [x] Serialize concurrent entry-plan retention with insert-first immutable winner comparison; bound existing payload/digest before loading in retention and read-only lookup. Two-connection same/conflicting writers and oversized-column refusal tested.

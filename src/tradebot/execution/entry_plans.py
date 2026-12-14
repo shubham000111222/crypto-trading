@@ -75,13 +75,19 @@ def retain_entry_plan(store: Store, request: OrderRequest, plan: EntryPlan, *, m
         raise ValueError('entry-plan context exceeds budget')
     digest = hashlib.sha256(text.encode()).hexdigest()
     with store.transaction() as conn:
+        # Write first: serialize cooperating connections before inspecting the
+        # winner, rather than upgrading competing deferred read transactions.
+        conn.execute('INSERT INTO entry_plan_intents VALUES (?,?,?) ON CONFLICT(client_order_id) DO NOTHING',
+                     (request.client_order_id, digest, text))
+        size = conn.execute('SELECT length(CAST(payload AS BLOB)), length(CAST(digest AS BLOB)) '
+                            'FROM entry_plan_intents WHERE client_order_id=?',
+                            (request.client_order_id,)).fetchone()
+        if size is None or size[0] is None or size[1] != 64 or size[0] > 65536:
+            raise ValueError('entry-plan existing context missing or oversized')
         prior = conn.execute('SELECT digest,payload FROM entry_plan_intents WHERE client_order_id=?',
                              (request.client_order_id,)).fetchone()
-        if prior is not None:
-            if prior['digest'] != digest or prior['payload'] != text:
-                raise ValueError('entry-plan immutable context conflict')
-        else:
-            conn.execute('INSERT INTO entry_plan_intents VALUES (?,?,?)', (request.client_order_id, digest, text))
+        if prior is None or prior['digest'] != digest or prior['payload'] != text:
+            raise ValueError('entry-plan immutable context conflict')
     return digest
 
 
@@ -93,10 +99,10 @@ def read_entry_plan(path: Path, client_order_id: str) -> dict[str, Any]:
     try:
         conn.execute('PRAGMA query_only=ON')
         conn.execute('BEGIN')
-        size = conn.execute('SELECT length(CAST(payload AS BLOB)) FROM entry_plan_intents WHERE client_order_id=?',
+        size = conn.execute('SELECT length(CAST(payload AS BLOB)), length(CAST(digest AS BLOB)) FROM entry_plan_intents WHERE client_order_id=?',
                             (client_order_id,)).fetchone()
-        if size is None or size[0] > 65536:
-            raise ValueError('entry-plan context missing or oversized')
+        if size is None or size[0] is None or size[0] > 65536 or size[1] != 64:
+            raise ValueError('entry-plan context missing, oversized or invalid digest length')
         digest, text = conn.execute('SELECT digest,payload FROM entry_plan_intents WHERE client_order_id=?',
                                    (client_order_id,)).fetchone()
         payload = json.loads(text)

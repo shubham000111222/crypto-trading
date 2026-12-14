@@ -69,3 +69,60 @@ def test_read_only_plan_reader_refuses_corruption(tmp_path):
     with pytest.raises(ValueError, match='digest'):
         read_entry_plan(path, 'entry-1')
     store.close()
+
+
+@pytest.mark.parametrize('conflicting', [False, True])
+def test_concurrent_entry_plan_writers_keep_one_immutable_winner(tmp_path, conflicting):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    path = tmp_path / 'concurrent.db'
+    Store(path).close()
+    barrier = Barrier(2)
+
+    def write(index):
+        store = Store(path)
+        value = plan()
+        if conflicting and index:
+            value.atr = Decimal('5')
+        barrier.wait(timeout=5)
+        try:
+            return ('ok', retain_entry_plan(store, request(), value, mode='paper'))
+        except ValueError as exc:
+            return ('refused', str(exc))
+        finally:
+            store.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(write, range(2)))
+    assert sum(outcome[0] == 'ok' for outcome in outcomes) == (1 if conflicting else 2)
+    if conflicting:
+        assert 'conflict' in next(outcome[1] for outcome in outcomes if outcome[0] == 'refused')
+    else:
+        assert outcomes[0][1] == outcomes[1][1]
+    result = read_entry_plan(path, 'entry-1')
+    assert result['digest'] in [outcome[1] for outcome in outcomes if outcome[0] == 'ok']
+    store = Store(path)
+    with store.transaction() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM entry_plan_intents').fetchone()[0] == 1
+    store.close()
+
+
+@pytest.mark.parametrize('field', ['payload', 'digest'])
+def test_retention_and_reader_refuse_oversized_existing_columns_without_loading(tmp_path, field):
+    path = tmp_path / 'oversized.db'
+    store = Store(path)
+    retain_entry_plan(store, request(), plan(), mode='paper')
+    with store.transaction() as conn:
+        conn.execute(f'UPDATE entry_plan_intents SET {field}=?', ('x' * 65537,))
+    seen = []
+    store._conn.set_trace_callback(seen.append)
+    with pytest.raises(ValueError, match='oversized'):
+        retain_entry_plan(store, request(), plan(), mode='paper')
+    assert not any('SELECT digest,payload' in statement for statement in seen)
+    with pytest.raises(ValueError, match='oversized'):
+        read_entry_plan(path, 'entry-1')
+    store._conn.set_trace_callback(None)
+    with store.transaction() as conn:
+        assert conn.execute(f'SELECT length({field}) FROM entry_plan_intents').fetchone()[0] == 65537
+    store.close()
