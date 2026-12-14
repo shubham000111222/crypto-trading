@@ -7,6 +7,10 @@ exceed.
 
 ## 1. Pre-trade checks (all seventeen, in this order)
 
+The numbered entry pipeline has **17 checks total**, including cost budget as check 17.
+Configuration-integrity and input/admission guards may refuse an entry before this
+pipeline; they are not additional numbered checks. Exits have a separate path.
+
 | # | Check | Default | Why |
 | --- | --- | --- | --- |
 | 1 | Kill switch at L0 | L0 | nothing opens while paused |
