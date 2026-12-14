@@ -19,7 +19,7 @@ For the full Windows installation, implementation and validation procedure, see
 For the consolidated item-by-item implementation and external-evidence backlog, see
 [`REMAINING_WORK.md`](REMAINING_WORK.md). It does not mark unfinished work complete.
 
-**Last updated:** 2026-11-02 · **Suite:** 2178 passed, 2 skipped on the working branch.
+**Last updated:** 2026-11-02 · **Suite:** 2183 passed, 2 skipped on the working branch.
 The previously reported archive (30 days × 5 symbols, 216,198 bars) was on the user's
 machine; this workspace has no real-price archive.
 
@@ -509,3 +509,5 @@ Fill this in as phases complete — it is what `docs/RESULTS.md` is built from.
 - [x] Engine-built manager binds a one-time synchronous accounting admission callback and rechecks immediately before every non-reduce-only placement attempt after waits/retry gaps; failed/replaced/non-explicit approval holds. Standalone/direct adapter authority remains open.
 
 - [x] Manager minute/day accepted-order quotas and rejection storm checks now consult persisted submission/recovery/rejection events across restart; entry-attempt recheck and backward-time/history-error hold tested. Complete venue history/admission reservations remain open.
+
+- [x] Serialize manager entry quota reservations in SQLite before adapter attempts; unresolved/rejected attempts retain capacity, and event-bound accepted/recovered transitions replace reservations atomically without double counting. Direct adapter/global venue quota coverage remains open.

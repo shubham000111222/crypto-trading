@@ -367,6 +367,19 @@ class OrderManager:
                 return None
             if not request.reduce_only and not self._entry_accounting_ready(request):
                 return None
+            reservation_id = None
+            if not request.reduce_only:
+                try:
+                    reservation_id = self.store.reserve_entry_quota(
+                        request.client_order_id, now=self.clock.now(), minute_limit=self.cfg.risk.orders_per_minute,
+                        day_limit=self.cfg.risk.orders_per_day, reject_seconds=self.cfg.risk.rejects_window_seconds)
+                except Exception:  # noqa: BLE001 - no untracked quota permission
+                    self._initial_killswitch.latch_local_entry_hold()
+                    with suppress(BaseException):
+                        self._initial_killswitch.latch_execution_observation_fault(request.client_order_id)
+                    return None
+                if reservation_id is None:
+                    return None
             attempt += 1
             try:
                 order = await self.adapter.place_order(request)
@@ -386,13 +399,16 @@ class OrderManager:
                     return None
                 self.stats.submitted += 1
                 self.orders_window.add()
-                self.store.upsert_order(order)
-                self.store.log_event(
-                    "order_submitted",
-                    order.to_dict() | {"attempt": attempt},
-                    actor="execution",
-                    ts=self.clock.now(),
-                )
+                with self.store.transaction():
+                    self.store.upsert_order(order)
+                    accepted_event_id = self.store.log_event(
+                        "order_submitted",
+                        order.to_dict() | {"attempt": attempt, "quota_reservation_id": reservation_id},
+                        actor="execution",
+                        ts=self.clock.now(),
+                    )
+                    if reservation_id is not None:
+                        self.store.reflect_entry_quota(reservation_id, request.client_order_id, accepted_event_id)
                 return order
             except TransientExchangeError as exc:
                 self.stats.errors += 1
@@ -426,13 +442,17 @@ class OrderManager:
                     existing = None
                     lookup_ok = False  # a conflicting result is not authoritative absence
                 if existing is not None:
-                    self.store.upsert_order(existing)
-                    self.store.log_event(
-                        "order_recovered",
-                        {"client_order_id": request.client_order_id, "attempt": attempt},
-                        actor="execution",
-                        ts=self.clock.now(),
-                    )
+                    with self.store.transaction():
+                        self.store.upsert_order(existing)
+                        accepted_event_id = self.store.log_event(
+                            "order_recovered",
+                            {"client_order_id": request.client_order_id, "attempt": attempt,
+                             "quota_reservation_id": reservation_id},
+                            actor="execution",
+                            ts=self.clock.now(),
+                        )
+                        if reservation_id is not None:
+                            self.store.reflect_entry_quota(reservation_id, request.client_order_id, accepted_event_id)
                     return existing
                 # Only the in-process simulator can currently prove an order was not
                 # accepted. No production adapter has demonstrated authoritative absence.

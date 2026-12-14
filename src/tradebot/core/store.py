@@ -148,6 +148,15 @@ CREATE INDEX IF NOT EXISTS idx_fills_ts ON fills(ts);
 CREATE INDEX IF NOT EXISTS idx_fills_symbol ON fills(symbol, ts);
 
 -- Local callback-to-fill binding, not a venue economic identity.
+CREATE TABLE IF NOT EXISTS entry_quota_reservations (
+    reservation_id TEXT PRIMARY KEY,
+    client_order_id TEXT NOT NULL,
+    reserved_at TEXT NOT NULL,
+    reflected INTEGER NOT NULL DEFAULT 0 CHECK (reflected IN (0,1)),
+    accepted_event_id INTEGER UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_entry_quota_time ON entry_quota_reservations(reserved_at);
+
 CREATE TABLE IF NOT EXISTS accounted_fill_bindings (
     callback_id TEXT PRIMARY KEY,
     fill_id INTEGER NOT NULL UNIQUE,
@@ -865,7 +874,62 @@ class Store:
                 else:
                     result["minute"] += int(counts[0])
                     result["day"] += int(counts[1])
+            latest_reservation = conn.execute(
+                "SELECT reserved_at FROM entry_quota_reservations ORDER BY reserved_at DESC LIMIT 1"
+            ).fetchone()
+            if latest_reservation is not None:
+                recorded = parse_iso(latest_reservation[0])
+                if iso(recorded) != latest_reservation[0] or recorded > utc(now):
+                    raise ValueError("entry quota clock invalid or moved backwards")
+            reserved = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN reserved_at>=? THEN 1 ELSE 0 END),0),"
+                "COALESCE(SUM(CASE WHEN reserved_at>=? THEN 1 ELSE 0 END),0) "
+                "FROM entry_quota_reservations WHERE reflected=0 AND reserved_at>=?",
+                (minute, day, min(minute, day)),
+            ).fetchone()
+            result["minute"] += int(reserved[0])
+            result["day"] += int(reserved[1])
             return result
+
+    def reserve_entry_quota(self, client_order_id: str, *, now: datetime,
+                            minute_limit: int, day_limit: int, reject_seconds: int) -> str | None:
+        """Serialize local entry capacity before I/O; uncertain attempts retain capacity."""
+        if (not isinstance(client_order_id, str) or not 1 <= len(client_order_id) <= 200
+                or type(minute_limit) is not int or minute_limit <= 0
+                or type(day_limit) is not int or day_limit <= 0):
+            raise ValueError("invalid entry quota reservation")
+        with self.transaction() as conn:
+            counts = self.execution_window_counts(now=now, reject_seconds=reject_seconds)
+            if counts["minute"] >= minute_limit or counts["day"] >= day_limit:
+                return None
+            identifier = uuid.uuid4().hex
+            conn.execute("INSERT INTO entry_quota_reservations(reservation_id,client_order_id,reserved_at,reflected) VALUES (?,?,?,0)",
+                         (identifier, client_order_id, iso(now)))
+            return identifier
+
+    def reflect_entry_quota(self, reservation_id: str, client_order_id: str, accepted_event_id: int) -> None:
+        """Replace a reservation by an accepted-order event in the caller transaction.
+
+        This private accounting helper is not release/recovery authority. The caller
+        must write the accepted event in the SAME outer transaction.
+        """
+        if not self._conn.in_transaction:
+            raise ValueError("quota reflection requires owning submission transaction")
+        event = self._conn.execute("SELECT kind,payload FROM events WHERE id=?", (accepted_event_id,)).fetchone()
+        if (type(accepted_event_id) is not int or event is None
+                or event["kind"] not in ("order_submitted", "order_recovered")):
+            raise ValueError("entry quota reflection requires accepted event")
+        payload = json.loads(event["payload"])
+        if (not isinstance(payload, dict) or payload.get("client_order_id") != client_order_id
+                or payload.get("quota_reservation_id") != reservation_id):
+            raise ValueError("accepted event differs from quota reservation")
+        updated = self._conn.execute(
+            "UPDATE entry_quota_reservations SET reflected=1,accepted_event_id=? "
+            "WHERE reservation_id=? AND client_order_id=? AND reflected=0",
+            (accepted_event_id, reservation_id, client_order_id),
+        )
+        if updated.rowcount != 1:
+            raise ValueError("entry quota reservation missing, changed or already reflected")
 
     # --- signals and risk verdicts ---------------------------------------
     def save_signal(self, signal: Signal) -> None:
